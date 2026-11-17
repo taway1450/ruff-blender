@@ -200,7 +200,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
 
         self.infer_scope_body(&function.body);
 
-        if let Some(returns) = function.returns.as_deref() {
+        if let Some(returns) = self.blender_return_annotation(function) {
             // An implicit return already satisfies a literal None annotation, regardless
             // of whether control flow reaches the end of the function.
             let accepts_implicit_return = returns.is_none_literal_expr();
