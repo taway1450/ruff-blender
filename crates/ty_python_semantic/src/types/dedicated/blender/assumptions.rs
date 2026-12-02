@@ -248,18 +248,16 @@ pub(super) fn report_conditional_class(
     }
 }
 
-/// Reports `site`, a read of the Registered property `owner.name`, when `register()` assigns it
-/// only on a branch.
+/// Reports `site`, a read of the Registered property `owner.name` of the add-on `key` (the file's
+/// own, or one it sees), when that add-on's `register()` assigns it only on a branch.
 pub(super) fn report_conditional_property<'db>(
     context: &InferContext<'db, '_>,
     site: impl Ranged,
+    key: AddonInProgram<'db>,
     owner: StaticClassLiteral<'db>,
     name: &Name,
 ) {
     let db = context.db();
-    let Some(key) = addon_in_program(db, context.program_file()) else {
-        return;
-    };
     if !addon_index(db, key).conditional_properties.iter().any(
         |(conditional_owner, conditional_name)| {
             *conditional_owner == owner && conditional_name == name

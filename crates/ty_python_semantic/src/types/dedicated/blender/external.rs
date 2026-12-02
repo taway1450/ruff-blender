@@ -24,10 +24,10 @@
 //!
 //! The operators of the declared and workspace add-ons count as the file's own too
 //! ([`super::operators::operators_of`]); the startup packages' and default add-ons' are Blender's,
-//! which the stubs give. Only instance attributes read the Registered properties: the class
-//! attribute (`bpy.types.Scene.cycles`), completions and `id_data` owners still see the file's own
-//! add-on only, and a registration the other add-on makes on a branch is not reported as
-//! `blender-assumed-registration`.
+//! which the stubs give. A visible add-on's Registered properties read as the file's own do: on
+//! instances, in completions and on `id_data` owners, a registration that add-on makes only on a
+//! branch is reported as `blender-assumed-registration`, and a class read
+//! (`bpy.types.Scene.cycles`, the `_PropertyDeferred` at runtime) stays missing.
 
 use ruff_python_ast::name::Name;
 use ty_blender::{DEFAULT_ADDONS, STARTUP_PACKAGES, module_addon};

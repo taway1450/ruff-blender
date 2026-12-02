@@ -40,10 +40,13 @@ use crate::{Db, ProgramEnvironment};
 use super::classes::registered_class;
 use super::evaluate::{PropertyValue, property_value};
 use super::external::{
-    ExternalAddon, ExternalSource, external_registration, undeclared_help, undeclared_registration,
+    ExternalAddon, ExternalSource, external_addons, external_registration, undeclared_help,
+    undeclared_registration,
 };
 use super::follow::{Resolved, resolve_expression};
-use super::index::{RegisteredProperty, addon_in_program, file_facts, registered_properties};
+use super::index::{
+    RegisteredProperty, addon_in_program, addon_index, file_facts, registered_properties,
+};
 use super::mixin_self::mixin_users;
 use super::operators::{bpy_ops_module, undeclared_operator_addon};
 use super::properties::PropertyDeclaration;
@@ -803,28 +806,41 @@ pub(crate) fn on_load<'db>(
         return place;
     }
     if let Some(class) = class_receiver(db, receiver) {
-        return if attribute.ctx.is_del()
+        if attribute.ctx.is_del()
             && place.is_undefined()
             && is_registered_on_class(db, file, class, name)
         {
-            Place::bound(Type::unknown()).into()
-        } else {
-            place
-        };
+            return Place::bound(Type::unknown()).into();
+        }
+        return place;
     }
     match instance_value_type(db, env, file, receiver, name) {
         Some(ty) => {
             if attribute.ctx.is_load()
                 && let Type::NominalInstance(instance) = receiver
                 && let Some(class) = instance.class(db, env).class_literal(db).as_static()
-                && let Some(property) = registration_on_class(db, file, class, name)
             {
-                assumptions::report_conditional_property(
-                    context,
-                    attribute,
-                    property.owner,
-                    &property.name,
-                );
+                if let Some(property) = registration_on_class(db, file, class, name) {
+                    if let Some(key) = addon_in_program(db, file) {
+                        assumptions::report_conditional_property(
+                            context,
+                            attribute,
+                            key,
+                            property.owner,
+                            &property.name,
+                        );
+                    }
+                } else if own_instance_property(db, file, class, name).is_none()
+                    && let Some((property, addon)) = external_registration(db, file, class, name)
+                {
+                    assumptions::report_conditional_property(
+                        context,
+                        attribute,
+                        addon.key,
+                        property.owner,
+                        &property.name,
+                    );
+                }
             }
             if attribute.ctx.is_load()
                 && let Some(addon) = default_addon_of(db, env, file, receiver, name)
@@ -1299,6 +1315,11 @@ pub(crate) fn completions<'db>(
     let axes = ORIENTATION_AXES.map(Name::new_static);
     let names = registered_properties(db, file)
         .iter()
+        .chain(
+            external_addons(db, file)
+                .iter()
+                .flat_map(|addon| addon_index(db, addon.key).registered_properties.iter()),
+        )
         .map(|property| &property.name)
         .chain(&axes);
     for name in names {
