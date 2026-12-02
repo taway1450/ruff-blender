@@ -24,7 +24,8 @@ use crate::types::infer::infer_complete_scope_types;
 use crate::types::{SubclassOfInner, Type, TypeVarBoundOrConstraints};
 use crate::{Db, ProgramEnvironment};
 
-use super::index::{addon_in_program, file_facts};
+use super::external::{is_renamable_addon, reference_files};
+use super::index::{AddonInProgram, addon_in_program, file_facts};
 use super::member::{PropertyOrigin, property_origin};
 use super::navigation::{
     BlenderNameSite, BlenderNameSpelling, BlenderNavigationTarget, BlenderReferences,
@@ -50,22 +51,20 @@ pub(super) fn definition(
     offset: TextSize,
 ) -> Option<(TextRange, Vec<BlenderNavigationTarget>)> {
     let module = parsed_module(db, file.python_file(db)).load(db);
-    if let Some((range, _, property)) = name_at(db, file, &module, offset) {
-        let target = property.and_then(|property| property_definition(db, file, &property));
-        return Some((range, target.into_iter().collect()));
-    }
-    attribute_definition(db, file, &module, offset)
+    let (range, _, property) = name_at(db, file, &module, offset)?;
+    let target = property.and_then(|property| property_definition(db, file, &property));
+    Some((range, target.into_iter().collect()))
 }
 
-/// The definition of the attribute name at `offset` (`scene.my_settings`,
-/// `layout.operator("my.op").count`) when it reaches a property ty's own navigation cannot follow:
-/// a Registered property, or a property of an operator that a sink result holds.
-fn attribute_definition(
-    db: &dyn Db,
-    file: ProgramFile<'_>,
+/// The attribute name at `offset` (`scene.my_settings`, `layout.operator("my.op").count`) with the
+/// property it reaches, when that is one ty's own navigation cannot follow: a Registered property,
+/// or a property of an operator that a sink result holds.
+fn attribute_at<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
     module: &ParsedModuleRef,
     offset: TextSize,
-) -> Option<(TextRange, Vec<BlenderNavigationTarget>)> {
+) -> Option<(TextRange, BlenderNameSite, Option<Property<'db>>)> {
     struct Finder<'m> {
         offset: TextSize,
         found: Option<&'m ast::ExprAttribute>,
@@ -96,8 +95,14 @@ fn attribute_definition(
     if !followed {
         return None;
     }
-    let target = property_definition(db, file, &property)?;
-    Some((attribute.attr.range, vec![target]))
+    let site = BlenderNameSite {
+        file: file.file(db),
+        range: attribute.attr.range,
+        spelling: BlenderNameSpelling::Property,
+        declaration: false,
+        chain: None,
+    };
+    Some((attribute.attr.range, site, Some(property)))
 }
 
 /// See [`super::navigation::blender_references`].
@@ -112,9 +117,12 @@ pub(super) fn references(
         return Some(BlenderReferences::default());
     };
     let mut references = BlenderReferences::default();
-    let files = match addon_in_program(db, file) {
-        Some(addon) => addon.files(db).collect(),
-        None => vec![file],
+    let files = match defining_addon(db, file, &property) {
+        Some(defining) => reference_files(db, file, defining),
+        None => match addon_in_program(db, file) {
+            Some(addon) => addon.files(db).collect(),
+            None => vec![file],
+        },
     };
     for candidate in files {
         if !source_text(db, candidate.file(db)).contains(property.name.as_str()) {
@@ -138,8 +146,8 @@ pub(super) fn references(
                     chain: None,
                 }));
         }
-        PropertyOrigin::Registered(_) => {}
-        PropertyOrigin::Decorator(_) | PropertyOrigin::Builtin(_) | PropertyOrigin::Visible(..) => {
+        PropertyOrigin::Registered(_) | PropertyOrigin::Visible(..) => {}
+        PropertyOrigin::Decorator(_) | PropertyOrigin::Builtin(_) => {
             references.definition = definition;
         }
     }
@@ -159,7 +167,11 @@ pub(super) fn can_rename(
 ) -> Option<Option<TextRange>> {
     let module = parsed_module(db, file.python_file(db)).load(db);
     let (_, site, property) = name_at(db, file, &module, offset)?;
-    Some(property.filter(is_renamable).map(|_| site.range))
+    Some(
+        property
+            .filter(|property| is_renamable(db, file, property))
+            .map(|_| site.range),
+    )
 }
 
 /// See [`super::navigation::blender_rename`]: every site of the property, its declaration, its
@@ -172,7 +184,10 @@ pub(super) fn rename(
 ) -> Option<Result<BlenderRename, String>> {
     let module = parsed_module(db, file.python_file(db)).load(db);
     let (_, _, property) = name_at(db, file, &module, offset)?;
-    if !property.as_ref().is_some_and(is_renamable) {
+    if !property
+        .as_ref()
+        .is_some_and(|property| is_renamable(db, file, property))
+    {
         return Some(Err(
             "only a property defined in the workspace can be renamed".to_string(),
         ));
@@ -193,17 +208,51 @@ pub(super) fn rename(
     }))
 }
 
-/// Whether `property` is declared by the add-on's own code, as an Annotated or a Registered
-/// property.
-fn is_renamable(property: &Property<'_>) -> bool {
-    matches!(
-        property.origin,
-        PropertyOrigin::Annotated(_) | PropertyOrigin::Registered(_)
-    )
+/// Whether `property` is declared by code a rename from `file` may edit, as an Annotated or a
+/// Registered property of the add-on's own or of a workspace add-on ([`is_renamable_addon`]).
+fn is_renamable<'db>(db: &'db dyn Db, file: ProgramFile<'db>, property: &Property<'db>) -> bool {
+    match property.origin {
+        PropertyOrigin::Annotated(_)
+        | PropertyOrigin::Registered(_)
+        | PropertyOrigin::Visible(..) => defining_addon(db, file, property)
+            .is_none_or(|defining| is_renamable_addon(db, file, defining)),
+        PropertyOrigin::Decorator(_) | PropertyOrigin::Builtin(_) => false,
+    }
 }
 
-/// The property name at `offset`: the range of its string, the site and the property, `None` when
-/// the data has no such property.
+/// The add-on that declares `property`, for an Annotated or Registered property: the add-on of
+/// its class's file, or the one that registers it.
+fn defining_addon<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    property: &Property<'db>,
+) -> Option<AddonInProgram<'db>> {
+    match property.origin {
+        PropertyOrigin::Annotated(class) => addon_in_program(db, class.program_file(db)),
+        PropertyOrigin::Registered(_) => addon_in_program(db, file),
+        PropertyOrigin::Visible(_, addon) => Some(addon),
+        PropertyOrigin::Decorator(_) | PropertyOrigin::Builtin(_) => None,
+    }
+}
+
+/// [`property_origin`] as one name for every file: a Registered property of an add-on is
+/// [`PropertyOrigin::Visible`] with that add-on, so its registering add-on and the add-ons that
+/// see it agree on it.
+fn origin_in<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    class: crate::types::StaticClassLiteral<'db>,
+    name: &str,
+) -> Option<PropertyOrigin<'db>> {
+    let origin = property_origin(db, file, class, name)?;
+    Some(match (origin, addon_in_program(db, file)) {
+        (PropertyOrigin::Registered(owner), Some(addon)) => PropertyOrigin::Visible(owner, addon),
+        (origin, _) => origin,
+    })
+}
+
+/// The property name at `offset`: the range of its string (or attribute name, [`attribute_at`]),
+/// the site and the property, `None` when the data has no such property.
 fn name_at<'db>(
     db: &'db dyn Db,
     file: ProgramFile<'db>,
@@ -222,7 +271,9 @@ fn name_at<'db>(
             property,
         ));
     }
-    let (class, attribute, string) = class_string_at(module, offset)?;
+    let Some((class, attribute, string)) = class_string_at(module, offset) else {
+        return attribute_at(db, file, module, offset);
+    };
     if attribute != OWN_PROPERTY_ATTRIBUTE {
         return None;
     }
@@ -248,7 +299,7 @@ fn own_property<'db>(
         .class;
     let name = string.value.to_str();
     Some(Property {
-        origin: property_origin(db, file, class, name)?,
+        origin: origin_in(db, file, class, name)?,
         name: name.to_string(),
     })
 }
@@ -474,7 +525,7 @@ fn property_sites<'db>(
         };
         if let Some(found) = find_operator(db, &env, file, &idname)
             && let OperatorOrigin::Addon(class) = found.origin
-            && property_origin(db, file, class, name) == Some(property.origin)
+            && origin_in(db, file, class, name) == Some(property.origin)
             && let Some(arg) = &keyword.arg
         {
             sites.push(site(arg.range));
@@ -531,7 +582,7 @@ fn type_property<'db>(
         _ => None,
     }?;
     Some(Property {
-        origin: property_origin(db, file, class, name)?,
+        origin: origin_in(db, file, class, name)?,
         name: name.to_string(),
     })
 }

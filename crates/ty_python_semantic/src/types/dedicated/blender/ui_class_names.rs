@@ -23,7 +23,7 @@ use crate::types::{StaticClassLiteral, Type};
 use crate::{Db, ProgramEnvironment};
 
 use super::classes::{class_attribute, own_binding};
-use super::external::seen_addons;
+use super::external::{is_renamable_addon, reference_files, seen_addons};
 use super::index::{addon_in_program, file_facts};
 use super::navigation::{
     BlenderNameSite, BlenderNavigationTarget, BlenderReferences, BlenderRename, bl_idname_site,
@@ -76,8 +76,17 @@ pub(super) fn references(
     let Some(class) = find_class(db, file, &name) else {
         return Some(BlenderReferences::default());
     };
+    let defining = match class {
+        UiClass::Addon(_) => addon_in_program(db, file),
+        UiClass::Visible(class) => addon_in_program(db, class.program_file(db)),
+        UiClass::Builtin(_) => None,
+    };
+    let files = match defining {
+        Some(defining) => reference_files(db, file, defining),
+        None => addon_files(db, file),
+    };
     let mut references = BlenderReferences::default();
-    for candidate in addon_files(db, file) {
+    for candidate in files {
         if !source_text(db, candidate.file(db)).contains(name.idname.as_str()) {
             continue;
         }
@@ -95,11 +104,10 @@ pub(super) fn references(
         }
     }
     match class {
-        UiClass::Addon(class) => {
+        UiClass::Addon(class) | UiClass::Visible(class) => {
             references.sites.extend(bl_idname_site(db, class));
             references.class = Some(class_target(db, class));
         }
-        UiClass::Visible(class) => references.definition = Some(class_target(db, class)),
         UiClass::Builtin(target) => references.definition = Some(target),
     }
     references
@@ -117,10 +125,11 @@ pub(super) fn can_rename(
 ) -> Option<Option<TextRange>> {
     let module = parsed_module(db, file.python_file(db)).load(db);
     let (_, site, name) = name_at(db, file, &module, offset)?;
-    Some(match find_class(db, file, &name) {
-        Some(UiClass::Addon(_)) => Some(site.range),
-        _ => None,
-    })
+    Some(
+        find_class(db, file, &name)
+            .and_then(|class| renamable_class(db, file, &class))
+            .map(|_| site.range),
+    )
 }
 
 /// See [`super::navigation::blender_rename`]. A UI idname has one form, so every site gets
@@ -133,7 +142,10 @@ pub(super) fn rename(
 ) -> Option<Result<BlenderRename, String>> {
     let module = parsed_module(db, file.python_file(db)).load(db);
     let (_, _, name) = name_at(db, file, &module, offset)?;
-    let Some(UiClass::Addon(class)) = find_class(db, file, &name) else {
+    let Some(class) = find_class(db, file, &name)
+        .as_ref()
+        .and_then(|class| renamable_class(db, file, class))
+    else {
         return Some(Err(
             "only a class defined in the workspace can be renamed".to_string()
         ));
@@ -154,6 +166,23 @@ pub(super) fn rename(
         edits,
         class: renames_class.then(|| class_target(db, class)),
     }))
+}
+
+/// The class of `found` when a rename from `file` may edit it: the add-on's own, or one of a
+/// workspace add-on ([`is_renamable_addon`]).
+fn renamable_class<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    found: &UiClass<'db>,
+) -> Option<StaticClassLiteral<'db>> {
+    match *found {
+        UiClass::Addon(class) => Some(class),
+        UiClass::Visible(class) => {
+            let defining = addon_in_program(db, class.program_file(db))?;
+            is_renamable_addon(db, file, defining).then_some(class)
+        }
+        UiClass::Builtin(_) => None,
+    }
 }
 
 /// The UI class name at `offset`: the range of its string, the site and the name.

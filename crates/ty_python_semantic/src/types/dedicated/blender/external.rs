@@ -28,6 +28,11 @@
 //! instances, in completions and on `id_data` owners, a registration that add-on makes only on a
 //! branch is reported as `blender-assumed-registration`, and a class read
 //! (`bpy.types.Scene.cycles`, the `_PropertyDeferred` at runtime) stays missing.
+//!
+//! Editor navigation follows a name into the visible add-on that declares it, and its references
+//! cover that add-on and every workspace add-on that sees it ([`reference_files`]), from either
+//! side. A rename edits them all, and is refused when the declaring add-on is outside the
+//! workspace ([`is_renamable_addon`]).
 
 use ruff_python_ast::name::Name;
 use ty_blender::{DEFAULT_ADDONS, STARTUP_PACKAGES, module_addon};
@@ -137,6 +142,47 @@ pub(super) fn seen_addons<'db>(
             ExternalSource::Declared | ExternalSource::Workspace
         )
     })
+}
+
+/// The files a search for the references of a name that the add-on `defining` declares covers,
+/// from `file`: the files of `defining`, those of every workspace add-on that sees it (it declares
+/// it, or reads the workspace under `"workspace"`), and `file` itself.
+pub(super) fn reference_files<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    defining: AddonInProgram<'db>,
+) -> Vec<ProgramFile<'db>> {
+    let mut files: Vec<ProgramFile<'db>> = defining.files(db).collect();
+    for user in workspace_addons(db, file) {
+        if user.key == defining {
+            continue;
+        }
+        // An add-on's files share its manifest, so any one of them tells what it sees.
+        let sees =
+            user.key.files(db).next().is_some_and(|user_file| {
+                seen_addons(db, user_file).any(|addon| addon.key == defining)
+            });
+        if sees {
+            files.extend(user.key.files(db));
+        }
+    }
+    if !files.contains(&file) {
+        files.push(file);
+    }
+    files
+}
+
+/// Whether a name that the add-on `defining` declares can be renamed from `file`: `defining` is
+/// `file`'s own add-on or a workspace add-on, whose source the rename may edit.
+pub(super) fn is_renamable_addon<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    defining: AddonInProgram<'db>,
+) -> bool {
+    addon_in_program(db, file) == Some(defining)
+        || workspace_addons(db, file)
+            .iter()
+            .any(|addon| addon.key == defining)
 }
 
 /// `file`'s own add-on, then its [`seen_addons`].

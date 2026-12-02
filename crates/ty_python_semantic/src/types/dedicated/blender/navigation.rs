@@ -32,6 +32,7 @@ use crate::types::{StaticClassLiteral, Type};
 use crate::{Db, ProgramEnvironment};
 
 use super::classes::{operator_idname, own_binding};
+use super::external::{is_renamable_addon, reference_files};
 use super::index::{addon_in_program, file_facts};
 use super::operator_properties::{OperatorOrigin, find_operator, idname_string_at, idname_strings};
 use super::operators::operator_call_at;
@@ -132,8 +133,12 @@ pub fn blender_references<'db>(
     }) else {
         return Some(BlenderReferences::default());
     };
-    let files: Vec<ProgramFile<'db>> = match addon_in_program(db, file) {
-        Some(addon) => addon.files(db).collect(),
+    let defining = match operator.origin {
+        OperatorOrigin::Addon(class) => addon_in_program(db, class.program_file(db)),
+        OperatorOrigin::Builtin(_) => None,
+    };
+    let files: Vec<ProgramFile<'db>> = match defining.or_else(|| addon_in_program(db, file)) {
+        Some(addon) => reference_files(db, file, addon),
         None => vec![file],
     };
     let mut references = BlenderReferences::default();
@@ -248,11 +253,15 @@ pub fn blender_rename(
     Some(Ok(BlenderRename { edits, class: None }))
 }
 
-/// `Some` when the operator `idname` is the add-on's own.
+/// `Some` when the operator `idname` is the add-on's own or a workspace add-on's
+/// ([`is_renamable_addon`]).
 fn own_operator(db: &dyn Db, file: ProgramFile<'_>, idname: &OperatorIdname) -> Option<()> {
     let env = ProgramEnvironment::from_file(file);
     match find_operator(db, &env, file, idname)?.origin {
-        OperatorOrigin::Addon(_) => Some(()),
+        OperatorOrigin::Addon(class) => match addon_in_program(db, class.program_file(db)) {
+            Some(defining) => is_renamable_addon(db, file, defining).then_some(()),
+            None => Some(()),
+        },
         OperatorOrigin::Builtin(_) => None,
     }
 }
