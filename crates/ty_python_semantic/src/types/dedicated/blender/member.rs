@@ -39,7 +39,9 @@ use crate::{Db, ProgramEnvironment};
 
 use super::classes::registered_class;
 use super::evaluate::{PropertyValue, property_value};
-use super::external::{ExternalAddon, ExternalSource, external_registration};
+use super::external::{
+    ExternalAddon, ExternalSource, external_registration, undeclared_help, undeclared_registration,
+};
 use super::follow::{Resolved, resolve_expression};
 use super::index::{RegisteredProperty, addon_in_program, file_facts, registered_properties};
 use super::mixin_self::mixin_users;
@@ -173,6 +175,29 @@ fn default_addon_of<'db>(
         },
         Type::TypeAlias(alias) => default_addon_of(db, env, file, alias.value_type(db), name),
         _ => None,
+    }
+}
+
+/// Adds to the `missing-attribute` diagnostic of `receiver.name` the workspace add-on that
+/// registers `name` on the receiver's class, when `file` does not see that add-on
+/// (`[blender] addon-visibility = "declared"` and no `uses` entry for it).
+pub(crate) fn on_missing_attribute<'db>(
+    context: &InferContext<'db, '_>,
+    receiver: Type<'db>,
+    name: &str,
+    diagnostic: &mut ruff_db::diagnostic::Diagnostic,
+) {
+    let db = context.db();
+    let env = context.program_environment();
+    let file = context.program_file();
+    let Type::NominalInstance(instance) = receiver else {
+        return;
+    };
+    let Some(class) = instance.class(db, env).class_literal(db).as_static() else {
+        return;
+    };
+    if let Some(addon) = undeclared_registration(db, file, class, name) {
+        diagnostic.help(undeclared_help(db, file, addon));
     }
 }
 

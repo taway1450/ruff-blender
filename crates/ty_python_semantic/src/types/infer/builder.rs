@@ -12030,6 +12030,12 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                             value_type.display(db, env),
                         )),
                     };
+                    crate::types::blender::on_missing_attribute(
+                        &self.context,
+                        value_type,
+                        attr_name,
+                        &mut diagnostic,
+                    );
 
                     if value_type.is_callable_type()
                         && KnownClass::FunctionType

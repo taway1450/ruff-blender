@@ -117,7 +117,7 @@ pub(crate) use lints::{file_diagnostics, register_lints};
 pub(in crate::types) use member::on_store;
 pub(crate) use member::{
     check_property_write, completions, exempts_attribute_override, hides_class_member,
-    hides_instance_member, on_load,
+    hides_instance_member, on_load, on_missing_attribute,
 };
 pub(crate) use mixin_self::mixin_self_bounds;
 pub(crate) use module_dunders::package_type;
