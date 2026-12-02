@@ -109,6 +109,7 @@ pub(crate) use evaluate::{
     annotation_value_type, is_opaque_call, is_property_container, reference_value_type,
     subscript_value_type,
 };
+pub use external::BlenderAddonVisibility;
 pub(crate) use imprecise::{
     accepts_enum_argument, check_enum_write, check_imprecise_result, return_annotation,
 };

@@ -228,6 +228,7 @@ fn merge_overrides(db: &dyn Db, overrides: Vec<Arc<InnerOverrideOptions>>, _: ()
     let rules = rules.to_rule_selection(db);
     // The analysis options were already validated when building the individual overrides.
     let analysis = analysis.to_settings(db, AnalysisOptionsContext::Override, &mut Vec::new());
+    let analysis = super::blender::with_project_analysis(db, analysis);
 
     FileSettings::File(Arc::new(OverrideSettings { rules, analysis }))
 }

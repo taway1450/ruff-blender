@@ -1,4 +1,5 @@
-//! The `[blender]` options: how strict the Blender rules that accept code and only report it are.
+//! The `[blender]` options: how strict the Blender rules that accept code and only report it are,
+//! and which other add-ons an add-on sees.
 //!
 //! Those rules come in three categories ([`BlenderRuleCategory`]): Assumptions, Implied narrowings
 //! and Imprecise annotations. A category's name sets the level of all its rules in `[rules]`, and
@@ -15,10 +16,13 @@ use ruff_macros::{Combine, OptionsMetadata};
 use ruff_ranged_value::RangedValue;
 use serde::{Deserialize, Serialize};
 use ty_combine::Combine;
+use ty_python_semantic::AnalysisSettings;
 use ty_python_semantic::lint::{Level, LintId, LintRegistry};
-use ty_python_semantic::types::BlenderRuleCategory;
+use ty_python_semantic::types::{BlenderAddonVisibility, BlenderRuleCategory};
 
+use crate::Db;
 use crate::metadata::options::{Options, Rules};
+use crate::metadata::settings::FileSettings;
 
 #[derive(
     Debug,
@@ -54,6 +58,65 @@ pub struct BlenderOptions {
         "#
     )]
     pub strictness: Option<RangedValue<Strictness>>,
+
+    /// Which other add-ons an add-on sees: whose operators, UI classes, Registered properties,
+    /// preferences and classes it reads as its own, after its own add-on's and before those of the
+    /// startup packages and of the add-ons Blender enables by default.
+    ///
+    /// - `"declared"`: the add-ons its manifest declares (`[tool.blender] uses = ["other"]`). A
+    ///   legacy add-on declares none.
+    /// - `"workspace"`: every add-on in the project, after the declared ones.
+    ///
+    /// Editor navigation follows the same relation: find references and rename reach the add-ons
+    /// that see the add-on a name belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[option(
+        default = r#""declared""#,
+        value_type = r#""declared" | "workspace""#,
+        example = r#"
+            addon-visibility = "workspace"
+        "#
+    )]
+    pub addon_visibility: Option<RangedValue<AddonVisibility>>,
+}
+
+/// A `[blender] addon-visibility` value.
+#[derive(
+    Debug, Default, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize, get_size2::GetSize,
+)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub enum AddonVisibility {
+    /// The add-ons the manifest declares.
+    #[default]
+    Declared,
+    /// Every add-on in the project.
+    Workspace,
+}
+
+/// `analysis` (of the `[[overrides]]` that match a file) with the `[blender]` options of the
+/// project, which overrides cannot set.
+pub(crate) fn with_project_analysis(
+    db: &dyn Db,
+    mut analysis: AnalysisSettings,
+) -> AnalysisSettings {
+    analysis.blender_addon_visibility = FileSettings::Global.analysis(db).blender_addon_visibility;
+    analysis
+}
+
+/// `analysis` with the `[blender]` options of the project that `options` gives.
+pub(crate) fn with_analysis_settings(
+    options: Option<&BlenderOptions>,
+    mut analysis: AnalysisSettings,
+) -> AnalysisSettings {
+    let visibility = options
+        .and_then(|options| options.addon_visibility.as_deref().copied())
+        .unwrap_or_default();
+    analysis.blender_addon_visibility = match visibility {
+        AddonVisibility::Declared => BlenderAddonVisibility::Declared,
+        AddonVisibility::Workspace => BlenderAddonVisibility::Workspace,
+    };
+    analysis
 }
 
 /// A `[blender] strictness` preset.
@@ -103,12 +166,19 @@ pub(crate) fn add_strictness_preset(options: &mut Options, registry: &LintRegist
     let preset: Rules = BlenderRuleCategory::ALL
         .into_iter()
         .flat_map(|category| {
-            let level = strictness.clone().map_value(|preset| preset.level(category));
+            let level = strictness
+                .clone()
+                .map_value(|preset| preset.level(category));
             category
                 .rules()
                 .iter()
                 .filter(|name| registry.get(name).is_ok())
-                .map(move |name| (level.clone().map_value(|_| (*name).to_string()), level.clone()))
+                .map(move |name| {
+                    (
+                        level.clone().map_value(|_| (*name).to_string()),
+                        level.clone(),
+                    )
+                })
         })
         .collect();
     options.rules = Some(match options.rules.take() {
@@ -160,6 +230,16 @@ pub(crate) fn category_lints<'a>(
 }
 
 impl Combine for Strictness {
+    #[inline(always)]
+    fn combine_with(&mut self, _other: Self) {}
+
+    #[inline]
+    fn combine(self, _other: Self) -> Self {
+        self
+    }
+}
+
+impl Combine for AddonVisibility {
     #[inline(always)]
     fn combine_with(&mut self, _other: Self) {}
 

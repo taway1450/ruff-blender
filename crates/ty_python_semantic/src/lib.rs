@@ -127,6 +127,9 @@ pub struct AnalysisSettings {
     pub allowed_unresolved_imports: ModuleGlobSet,
 
     pub replace_imports_with_any: ModuleGlobSet,
+
+    /// Which other add-ons a Blender add-on sees (`[blender] addon-visibility`).
+    pub blender_addon_visibility: types::BlenderAddonVisibility,
 }
 
 impl Default for AnalysisSettings {
@@ -138,6 +141,7 @@ impl Default for AnalysisSettings {
             respect_type_ignore_comments: true,
             allowed_unresolved_imports: ModuleGlobSet::empty(),
             replace_imports_with_any: ModuleGlobSet::empty(),
+            blender_addon_visibility: types::BlenderAddonVisibility::default(),
         }
     }
 }

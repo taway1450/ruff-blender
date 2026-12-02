@@ -32,6 +32,17 @@ use crate::{Db, ProgramEnvironment};
 use super::addon::addon_of_file;
 use super::index::{AddonInProgram, RegisteredProperty, addon_in_program, addon_index};
 
+/// Which other add-ons an add-on sees, besides the startup packages and the default add-ons
+/// (`[blender] addon-visibility`).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, get_size2::GetSize)]
+pub enum BlenderAddonVisibility {
+    /// The add-ons its manifest declares (`[tool.blender] uses`).
+    #[default]
+    Declared,
+    /// Every workspace add-on, after the declared ones.
+    Workspace,
+}
+
 /// Why another add-on's registrations count in a file.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, get_size2::GetSize)]
 pub(super) enum ExternalSource {

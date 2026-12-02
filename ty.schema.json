@@ -102,6 +102,21 @@
   },
   "additionalProperties": false,
   "definitions": {
+    "AddonVisibility": {
+      "description": "A `[blender] addon-visibility` value.",
+      "oneOf": [
+        {
+          "description": "The add-ons the manifest declares.",
+          "type": "string",
+          "const": "declared"
+        },
+        {
+          "description": "Every add-on in the project.",
+          "type": "string",
+          "const": "workspace"
+        }
+      ]
+    },
     "AnalysisOptions": {
       "type": "object",
       "properties": {
@@ -169,6 +184,17 @@
     "BlenderOptions": {
       "type": "object",
       "properties": {
+        "addon-visibility": {
+          "description": "Which other add-ons an add-on sees: whose operators, UI classes, Registered properties,\npreferences and classes it reads as its own, after its own add-on's and before those of the\nstartup packages and of the add-ons Blender enables by default.\n\n- `\"declared\"`: the add-ons its manifest declares (`[tool.blender] uses = [\"other\"]`). A\n  legacy add-on declares none.\n- `\"workspace\"`: every add-on in the project, after the declared ones.\n\nEditor navigation follows the same relation: find references and rename reach the add-ons\nthat see the add-on a name belongs to.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AddonVisibility"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "strictness": {
           "description": "How much the Blender rules may assume: the level of each category of the Blender rules that\naccept code the typechecker cannot prove right and only report it.\n\n- `\"lenient\"`: Assumptions warn; Implied narrowings and Imprecise annotations are ignored.\n- `\"default\"`: all three categories warn.\n- `\"strict\"`: all three categories are errors.\n\nThe code is accepted under every preset. A level set in `[rules]` for a category\n(`blender-imprecise-annotations = \"ignore\"`), a rule or `all` overrides the preset.",
           "anyOf": [
@@ -696,7 +722,7 @@
         },
         "blender-imprecise-enum-value": {
           "title": "detects a `str` value where a Blender enum takes one of its item names",
-          "description": "## What it does\n\nChecks the values passed where Blender takes an enum item, for a value typed `str` (or `set[str]`\nfor an enum flag set): an argument of a function, method or operator of Blender's API, or the value\nassigned to an enum property of a Blender object, whose stubs spell the enum as a `Literal`.\n\nThe value is accepted as the enum. A string literal is precise: one that is not an item is still\nan error, alone (`mode=\"OBJCT\"`) or in a set display (`{\"VERT\", \"EDGEE\"}`), and an add-on's own\n`Literal` parameter keeps ty's check.\n\nThe rule belongs to the category `blender-imprecise-annotations`.\n\n## Why is this bad?\n\nBlender checks the name itself and raises for one that is not an item (`TypeError: enum \"OBJCT\"\nnot found in (...)`). A value computed at runtime hides a wrong name from the typechecker.\n\n## Examples\n\n```py\nfrom bpy.types import Light, LightCollection\n\n\ndef add_light(lights: LightCollection, light_type: str) -> None:\n    lights.new(\"Light\", light_type)  # error: [blender-imprecise-enum-value]\n    lights.new(\"Light\", \"SUN\")\n\n\ndef set_type(light: Light, light_type: str) -> None:\n    light.type = light_type  # error: [blender-imprecise-enum-value]\n    light.type = \"SUNN\"  # error: [invalid-assignment]\n```\n\nAnnotate the value with the enum's `Literal` type where it is computed.\n\nThe example uses these minimal Blender stubs:\n\n```toml\n[environment]\npython = \"/.venv\"\n```\n\n`/.venv/<path-to-site-packages>/bpy/__init__.pyi`:\n\n```pyi\nfrom . import types as types\n```\n\n`/.venv/<path-to-site-packages>/bpy/types.pyi`:\n\n```pyi\nfrom typing import Literal\n\nclass bpy_struct: ...\n\nclass Light(bpy_struct):\n    type: Literal[\"POINT\", \"SUN\", \"SPOT\", \"AREA\"]\n\nclass LightCollection(bpy_struct):\n    def new(self, name: str, type: Literal[\"POINT\", \"SUN\", \"SPOT\", \"AREA\"]) -> Light: ...\n```",
+          "description": "## What it does\n\nChecks the values passed where Blender takes an enum item, for a value typed `str` (or `set[str]`\nfor an enum flag set): an argument of a function, method or operator of Blender's API, or the value\nassigned to an enum property of a Blender object, whose stubs spell the enum as a `Literal`.\n\nThe value is accepted as the enum. A string literal is precise: one that is not an item is still\nan error, alone (`mode=\"OBJECT\"`) or in a set display (`{\"VERT\", \"EDGEE\"}`), and an add-on's own\n`Literal` parameter keeps ty's check.\n\nThe rule belongs to the category `blender-imprecise-annotations`.\n\n## Why is this bad?\n\nBlender checks the name itself and raises for one that is not an item (`TypeError: enum \"OBJECT\"\nnot found in (...)`). A value computed at runtime hides a wrong name from the typechecker.\n\n## Examples\n\n```py\nfrom bpy.types import Light, LightCollection\n\n\ndef add_light(lights: LightCollection, light_type: str) -> None:\n    lights.new(\"Light\", light_type)  # error: [blender-imprecise-enum-value]\n    lights.new(\"Light\", \"SUN\")\n\n\ndef set_type(light: Light, light_type: str) -> None:\n    light.type = light_type  # error: [blender-imprecise-enum-value]\n    light.type = \"SUNN\"  # error: [invalid-assignment]\n```\n\nAnnotate the value with the enum's `Literal` type where it is computed.\n\nThe example uses these minimal Blender stubs:\n\n```toml\n[environment]\npython = \"/.venv\"\n```\n\n`/.venv/<path-to-site-packages>/bpy/__init__.pyi`:\n\n```pyi\nfrom . import types as types\n```\n\n`/.venv/<path-to-site-packages>/bpy/types.pyi`:\n\n```pyi\nfrom typing import Literal\n\nclass bpy_struct: ...\n\nclass Light(bpy_struct):\n    type: Literal[\"POINT\", \"SUN\", \"SPOT\", \"AREA\"]\n\nclass LightCollection(bpy_struct):\n    def new(self, name: str, type: Literal[\"POINT\", \"SUN\", \"SPOT\", \"AREA\"]) -> Light: ...\n```",
           "default": "warn",
           "oneOf": [
             {
@@ -706,7 +732,7 @@
         },
         "blender-imprecise-operator-return": {
           "title": "detects an operator result typed `set[str]` where Blender takes a set of result names",
-          "description": "## What it does\n\nChecks the result of an operator's `execute`, `invoke` and `modal` (and of any other Blender\ncallback whose result is a set of names) for a type less precise than the set of names Blender\naccepts:\n\n- a return annotation that is the parent's result with the names widened to `str`: `-> set[str]` or\n  `-> typing.Set[str]` where the stubs say `set[Literal[\"RUNNING_MODAL\", \"CANCELLED\", ...]]`. This\n  also covers a mixin's method that a Blender class gets the callback from;\n- a returned `set[str]` that is no set display, such as a set held in a variable\n  (`ret = {\"CANCELLED\"}` ... `return ret`).\n\nThe code is accepted, and typed as the precise form: a method annotated `-> set[str]` has the\nparent's result type for its callers, and its `return` statements are checked against it, so a\nname that is not a result (`return {\"FINSHED\"}`) is still an `invalid-explicit-return` error.\n\nThe rule belongs to the category `blender-imprecise-annotations`.\n\n## Why is this bad?\n\nThe names are `Literal` types only in the stubs; Blender checks each name itself when the method\nreturns and raises for one that is not a result. A `set[str]` hides a misspelt name from the\ntypechecker until Blender runs the operator.\n\n## Examples\n\n```py\nfrom typing import Literal\n\nfrom bpy.types import Operator\n\n\nclass MY_OT_run(Operator):\n    bl_idname = \"my.run\"\n    bl_label = \"Run\"\n\n    def execute(self, context) -> set[str]:  # error: [blender-imprecise-operator-return]\n        return {\"FINSHED\"}  # error: [invalid-explicit-return]\n\n    def invoke(self, context, event):\n        result = {\"CANCELLED\"}\n        return result  # error: [blender-imprecise-operator-return]\n```\n\nAnnotate the method with the precise result type, or leave the annotation out: an unannotated\noverride has its parent's result type.\n\nThe example uses these minimal Blender stubs:\n\n```toml\n[environment]\npython = \"/.venv\"\n```\n\n`/.venv/<path-to-site-packages>/bpy/__init__.pyi`:\n\n```pyi\nfrom . import types as types\n```\n\n`/.venv/<path-to-site-packages>/bpy/types.pyi`:\n\n```pyi\nfrom typing import Literal\n\nclass bpy_struct: ...\nclass Context(bpy_struct): ...\nclass Event(bpy_struct): ...\n\nclass Operator(bpy_struct):\n    bl_idname: str\n    bl_label: str\n    def execute(self, context: Context) -> set[Literal[\"FINISHED\", \"CANCELLED\"]]: ...\n    def invoke(self, context: Context, event: Event) -> set[Literal[\"FINISHED\", \"CANCELLED\"]]: ...\n```",
+          "description": "## What it does\n\nChecks the result of an operator's `execute`, `invoke` and `modal` (and of any other Blender\ncallback whose result is a set of names) for a type less precise than the set of names Blender\naccepts:\n\n- a return annotation that is the parent's result with the names widened to `str`: `-> set[str]` or\n  `-> typing.Set[str]` where the stubs say `set[Literal[\"RUNNING_MODAL\", \"CANCELLED\", ...]]`. This\n  also covers a mixin's method that a Blender class gets the callback from;\n- a returned `set[str]` that is no set display, such as a set held in a variable\n  (`ret = {\"CANCELLED\"}` ... `return ret`).\n\nThe code is accepted, and typed as the precise form: a method annotated `-> set[str]` has the\nparent's result type for its callers, and its `return` statements are checked against it, so a\nname that is not a result (`return {\"FINISHED\"}`) is still an `invalid-explicit-return` error.\n\nThe rule belongs to the category `blender-imprecise-annotations`.\n\n## Why is this bad?\n\nThe names are `Literal` types only in the stubs; Blender checks each name itself when the method\nreturns and raises for one that is not a result. A `set[str]` hides a misspelt name from the\ntypechecker until Blender runs the operator.\n\n## Examples\n\n```py\nfrom typing import Literal\n\nfrom bpy.types import Operator\n\n\nclass MY_OT_run(Operator):\n    bl_idname = \"my.run\"\n    bl_label = \"Run\"\n\n    def execute(self, context) -> set[str]:  # error: [blender-imprecise-operator-return]\n        return {\"FINISHED\"}  # error: [invalid-explicit-return]\n\n    def invoke(self, context, event):\n        result = {\"CANCELLED\"}\n        return result  # error: [blender-imprecise-operator-return]\n```\n\nAnnotate the method with the precise result type, or leave the annotation out: an unannotated\noverride has its parent's result type.\n\nThe example uses these minimal Blender stubs:\n\n```toml\n[environment]\npython = \"/.venv\"\n```\n\n`/.venv/<path-to-site-packages>/bpy/__init__.pyi`:\n\n```pyi\nfrom . import types as types\n```\n\n`/.venv/<path-to-site-packages>/bpy/types.pyi`:\n\n```pyi\nfrom typing import Literal\n\nclass bpy_struct: ...\nclass Context(bpy_struct): ...\nclass Event(bpy_struct): ...\n\nclass Operator(bpy_struct):\n    bl_idname: str\n    bl_label: str\n    def execute(self, context: Context) -> set[Literal[\"FINISHED\", \"CANCELLED\"]]: ...\n    def invoke(self, context: Context, event: Event) -> set[Literal[\"FINISHED\", \"CANCELLED\"]]: ...\n```",
           "default": "warn",
           "oneOf": [
             {

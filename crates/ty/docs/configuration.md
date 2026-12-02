@@ -389,6 +389,41 @@ Defaults to `false`.
 
 ## `blender`
 
+### `addon-visibility`
+
+Which other add-ons an add-on sees: whose operators, UI classes, Registered properties,
+preferences and classes it reads as its own, after its own add-on's and before those of the
+startup packages and of the add-ons Blender enables by default.
+
+- `"declared"`: the add-ons its manifest declares (`[tool.blender] uses = ["other"]`). A
+  legacy add-on declares none.
+- `"workspace"`: every add-on in the project, after the declared ones.
+
+Editor navigation follows the same relation: find references and rename reach the add-ons
+that see the add-on a name belongs to.
+
+**Default value**: `"declared"`
+
+**Type**: `"declared" | "workspace"`
+
+**Example usage**:
+
+=== "pyproject.toml"
+
+    ```toml
+    [tool.ty.blender]
+    addon-visibility = "workspace"
+    ```
+
+=== "ty.toml"
+
+    ```toml
+    [blender]
+    addon-visibility = "workspace"
+    ```
+
+---
+
 ### `strictness`
 
 How much the Blender rules may assume: the level of each category of the Blender rules that

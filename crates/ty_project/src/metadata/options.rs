@@ -232,7 +232,9 @@ impl Options {
                     2
                 }
             });
-            rules.inner.sort_by_cached_key(|name, _| blender::selector_rank(name));
+            rules
+                .inner
+                .sort_by_cached_key(|name, _| blender::selector_rank(name));
         };
 
         if let Some(rules) = &mut self.rules {
@@ -621,6 +623,7 @@ impl Options {
                 Ok(analysis)
             };
         let analysis = strategy.fallback(analysis_result, |_| AnalysisSettings::default())?;
+        let analysis = blender::with_analysis_settings(self.blender.as_ref(), analysis);
 
         let overrides = self
             .to_overrides_settings(db, context.configuration_root(), &mut diagnostics)
@@ -2048,6 +2051,7 @@ impl AnalysisOptions {
             respect_type_ignore_comments: respect_type_ignore_default,
             allowed_unresolved_imports: allowed_unresolved_imports_default,
             replace_imports_with_any: replace_imports_with_any_default,
+            ..
         } = AnalysisSettings::default();
 
         let allowed_unresolved_imports =
@@ -2092,6 +2096,7 @@ impl AnalysisOptions {
                 .unwrap_or(respect_type_ignore_default),
             allowed_unresolved_imports,
             replace_imports_with_any,
+            ..AnalysisSettings::default()
         }
     }
 }
