@@ -12,6 +12,7 @@ If request handlers need shared helper functions, they can go in a sibling
 module. For example, see `super::type_hierarchy`.
 */
 
+mod blender;
 mod call_hierarchy_incoming_calls;
 mod call_hierarchy_outgoing_calls;
 mod code_action;

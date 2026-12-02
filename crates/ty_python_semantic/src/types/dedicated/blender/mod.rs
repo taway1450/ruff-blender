@@ -119,7 +119,7 @@ pub(crate) use mixin_self::mixin_self_bounds;
 pub(crate) use module_dunders::package_type;
 pub use navigation::{
     BlenderNameSite, BlenderNameSpelling, BlenderNavigationTarget, BlenderReferences,
-    blender_definition, blender_references,
+    blender_can_rename, blender_definition, blender_references, blender_rename,
 };
 pub use operator_properties::blender_idname_hover;
 pub(crate) use operator_properties::{idname_completions, on_call};

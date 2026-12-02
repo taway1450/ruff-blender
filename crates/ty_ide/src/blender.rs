@@ -4,10 +4,13 @@
 
 use ruff_db::files::FileRange;
 use ruff_db::parsed::parsed_module;
-use ruff_text_size::TextSize;
+use ruff_text_size::{TextRange, TextSize};
 use ty_python_core::ProgramFile;
 use ty_python_semantic::SemanticModel;
-use ty_python_semantic::types::{BlenderNavigationTarget, blender_definition, blender_references};
+use ty_python_semantic::types::{
+    BlenderNavigationTarget, blender_can_rename, blender_definition, blender_references,
+    blender_rename as semantic_rename,
+};
 
 use crate::goto::find_goto_target;
 use crate::references::{ReferencesMode, references as symbol_references};
@@ -77,6 +80,37 @@ pub(crate) fn references(
     targets.sort_by_key(|target| (target.file(), target.range().start()));
     targets.dedup();
     Some(targets)
+}
+
+/// The range a rename of the Blender name at `offset` replaces: `None` when there is no Blender
+/// name there, `Some(None)` when there is one that cannot be renamed.
+pub(crate) fn can_rename(
+    db: &dyn Db,
+    file: ProgramFile<'_>,
+    offset: TextSize,
+) -> Option<Option<TextRange>> {
+    blender_can_rename(db, file, offset)
+}
+
+/// The edits that rename the Blender name at `offset` to `new_name`, each with its own text (every
+/// site keeps its spelling), or why the rename is refused. `None` when there is no Blender name at
+/// `offset`.
+pub fn blender_rename(
+    db: &dyn Db,
+    file: ProgramFile<'_>,
+    offset: TextSize,
+    new_name: &str,
+) -> Option<Result<Vec<RangedValue<String>>, String>> {
+    let edits = semantic_rename(db, file, offset, new_name)?;
+    Some(edits.map(|edits| {
+        edits
+            .into_iter()
+            .map(|(file, range, text)| RangedValue {
+                range: FileRange::new(file, range),
+                value: text,
+            })
+            .collect()
+    }))
 }
 
 fn navigation_target(target: BlenderNavigationTarget) -> NavigationTarget {

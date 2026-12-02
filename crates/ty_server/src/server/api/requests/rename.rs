@@ -50,6 +50,9 @@ impl BackgroundDocumentRequestHandler for RenameRequestHandler {
             return Ok(None);
         };
 
+        if let Some(edits) = super::blender::rename(db, snapshot, file, offset, &params.new_name) {
+            return edits;
+        }
         let Some(rename_results) = rename(db, db.program_file(file), offset, &params.new_name)
         else {
             return Ok(None);

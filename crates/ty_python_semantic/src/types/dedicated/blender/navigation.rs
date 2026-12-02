@@ -10,6 +10,10 @@
 //! of its `bpy.ops` chains and the `bl_idname` that declares it, over the files of the add-on;
 //! ty's own references of an add-on's class are added in `ty_ide`. A file whose source does not
 //! hold the operator's name cannot name it and is skipped before any inference.
+//!
+//! Rename changes an add-on's own operator at every site of its references, each in its own
+//! spelling: the new name is read in the spelling of the site it starts from and must be an idname
+//! Blender accepts. Blender's own operators and names nothing defines are not renamed.
 
 use ruff_db::files::File;
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
@@ -17,7 +21,7 @@ use ruff_db::source::source_text;
 use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_expr, walk_stmt};
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use ty_blender::{OperatorIdname, folder_source_files};
+use ty_blender::{IdnameFamily, OperatorIdname, folder_source_files};
 use ty_python_core::ProgramFile;
 use ty_python_core::definition::{Definition, DefinitionKind};
 
@@ -58,6 +62,9 @@ pub struct BlenderNameSite {
     pub spelling: BlenderNameSpelling,
     /// Whether this is the `bl_idname` that declares the name.
     pub declaration: bool,
+    /// For a `bpy.ops` chain that spells the category too (`bpy.ops.category.name`), the range of
+    /// `category.name`.
+    pub chain: Option<TextRange>,
 }
 
 /// What refers to a Blender name.
@@ -79,7 +86,7 @@ pub fn blender_definition<'db>(
     offset: TextSize,
 ) -> Option<(TextRange, Vec<BlenderNavigationTarget>)> {
     let module = parsed_module(db, file.python_file(db)).load(db);
-    let (range, idname) = operator_name_at(db, file, &module, offset)?;
+    let (range, _, idname) = operator_name_at(db, file, &module, offset)?;
     let targets = idname
         .and_then(|idname| operator_definition(db, file, &idname))
         .into_iter()
@@ -95,7 +102,7 @@ pub fn blender_references<'db>(
     offset: TextSize,
 ) -> Option<BlenderReferences> {
     let module = parsed_module(db, file.python_file(db)).load(db);
-    let (_, idname) = operator_name_at(db, file, &module, offset)?;
+    let (_, _, idname) = operator_name_at(db, file, &module, offset)?;
     let env = ProgramEnvironment::from_file(file);
     let Some((idname, operator)) = idname.and_then(|idname| {
         let operator = find_operator(db, &env, file, &idname)?;
@@ -127,28 +134,162 @@ pub fn blender_references<'db>(
     Some(references)
 }
 
-/// The operator name at `offset`, with its range: the idname string of a sink, the `bl_idname`
-/// string of an operator class or the operator name of a `bpy.ops` chain. The idname is `None` for
-/// a string Blender's lookup cannot convert.
+/// The range a rename of the Blender name at `offset` replaces, when it is an add-on's own
+/// operator. `None` when there is no Blender name at `offset`, `Some(None)` when there is one that
+/// cannot be renamed: one of Blender's own operators, or a name nothing defines.
+pub fn blender_can_rename(
+    db: &dyn Db,
+    file: ProgramFile<'_>,
+    offset: TextSize,
+) -> Option<Option<TextRange>> {
+    let module = parsed_module(db, file.python_file(db)).load(db);
+    let (_, site, idname) = operator_name_at(db, file, &module, offset)?;
+    Some(
+        idname
+            .and_then(|idname| own_operator(db, file, &idname))
+            .map(|()| site.range),
+    )
+}
+
+/// The edits that rename the Blender name at `offset` to `new_name`, each with its new text, or why
+/// the rename is refused. `None` when there is no Blender name at `offset`.
+///
+/// `new_name` is read in the spelling of the site at `offset`: an idname in either form for a
+/// string, the operator's name alone for a `bpy.ops` chain. Every site is rewritten in its own
+/// spelling, so renaming `"my_addon.run"` to `"my_addon.start"` also rewrites `"MY_ADDON_OT_run"`
+/// to `"MY_ADDON_OT_start"` and `bpy.ops.my_addon.run` to `bpy.ops.my_addon.start`.
+pub fn blender_rename(
+    db: &dyn Db,
+    file: ProgramFile<'_>,
+    offset: TextSize,
+    new_name: &str,
+) -> Option<Result<Vec<(File, TextRange, String)>, String>> {
+    let module = parsed_module(db, file.python_file(db)).load(db);
+    let (_, site, idname) = operator_name_at(db, file, &module, offset)?;
+    let Some(idname) = idname.filter(|idname| own_operator(db, file, idname).is_some()) else {
+        return Some(Err(
+            "only an operator defined in the workspace can be renamed".to_string(),
+        ));
+    };
+    let new = match site.spelling {
+        BlenderNameSpelling::OpsChain => {
+            Some(OperatorIdname::new(idname.category.as_str(), new_name))
+        }
+        BlenderNameSpelling::PythonForm | BlenderNameSpelling::CForm => {
+            OperatorIdname::from_lookup(new_name)
+        }
+    };
+    let problem = match &new {
+        Some(new) => IdnameFamily::Operator.problem(&new.py_form()),
+        None => Some(format!(
+            "an operator idname is `category.name` or `CATEGORY_OT_name`, not `{new_name}`"
+        )),
+    };
+    let (Some(new), None) = (new, problem.clone()) else {
+        let problem = problem.unwrap_or_default();
+        return Some(Err(format!(
+            "Blender refuses the operator idname `{new_name}`: {problem}"
+        )));
+    };
+    let references = blender_references(db, file, offset)?;
+    let mut edits = Vec::with_capacity(references.sites.len());
+    for site in references.sites {
+        let edit = match site.spelling {
+            BlenderNameSpelling::PythonForm => (site.range, new.py_form()),
+            BlenderNameSpelling::CForm => (site.range, new.bl_form()),
+            BlenderNameSpelling::OpsChain if new.category == idname.category => {
+                (site.range, new.name.clone())
+            }
+            BlenderNameSpelling::OpsChain => match site.chain {
+                Some(chain) => (chain, new.py_form()),
+                None => {
+                    return Some(Err(
+                        "a `bpy.ops` chain names the category through a variable, so the \
+                         category cannot be renamed"
+                            .to_string(),
+                    ));
+                }
+            },
+        };
+        edits.push((site.file, edit.0, edit.1));
+    }
+    Some(Ok(edits))
+}
+
+/// `Some` when the operator `idname` is the add-on's own.
+fn own_operator(db: &dyn Db, file: ProgramFile<'_>, idname: &OperatorIdname) -> Option<()> {
+    let env = ProgramEnvironment::from_file(file);
+    match find_operator(db, &env, file, idname)?.origin {
+        OperatorOrigin::Addon(_) => Some(()),
+        OperatorOrigin::Builtin(_) => None,
+    }
+}
+
+/// The operator name at `offset`: the range of its whole expression, the site it is and the
+/// idname. It is the idname string of a sink, the `bl_idname` string of an operator class or the
+/// operator name of a `bpy.ops` chain. The idname is `None` for a string Blender's lookup cannot
+/// convert.
 fn operator_name_at(
     db: &dyn Db,
     file: ProgramFile<'_>,
     module: &ParsedModuleRef,
     offset: TextSize,
-) -> Option<(TextRange, Option<OperatorIdname>)> {
+) -> Option<(TextRange, BlenderNameSite, Option<OperatorIdname>)> {
     if let Some((string, _)) = idname_string_at(db, file, module, |candidate| {
         candidate.range().contains_inclusive(offset)
     }) {
         return Some((
             string.range(),
+            string_site(file.file(db), string, false),
             OperatorIdname::from_lookup(string.value.to_str()),
         ));
     }
     if let Some((string, idname)) = bl_idname_string_at(db, file, module, offset) {
-        return Some((string.range(), Some(idname)));
+        return Some((
+            string.range(),
+            string_site(file.file(db), string, true),
+            Some(idname),
+        ));
     }
     let (range, idname) = operator_call_at(db, file, module, offset)?;
-    Some((range, Some(idname)))
+    Some((
+        range,
+        chain_site(file.file(db), module, range),
+        Some(idname),
+    ))
+}
+
+/// The site of the `bpy.ops` chain whose operator name is at `name`.
+fn chain_site(file: File, module: &ParsedModuleRef, name: TextRange) -> BlenderNameSite {
+    struct Finder {
+        name: TextRange,
+        chain: Option<TextRange>,
+    }
+    impl<'m> SourceOrderVisitor<'m> for Finder {
+        fn visit_expr(&mut self, expr: &'m Expr) {
+            if self.chain.is_some() || !expr.range().contains_range(self.name) {
+                return;
+            }
+            if let Expr::Attribute(attribute) = expr
+                && attribute.attr.range == self.name
+            {
+                if let Expr::Attribute(category) = &*attribute.value {
+                    self.chain = Some(TextRange::new(category.attr.start(), self.name.end()));
+                }
+                return;
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut finder = Finder { name, chain: None };
+    finder.visit_body(module.suite());
+    BlenderNameSite {
+        file,
+        range: name,
+        spelling: BlenderNameSpelling::OpsChain,
+        declaration: false,
+        chain: finder.chain,
+    }
 }
 
 /// The `bl_idname = "..."` string at `offset` in the body of a class, with the idname, when the
@@ -238,12 +379,7 @@ fn operator_sites(
             operator_call_at(db, file, module, attribute.attr.range.start())
             && found == *idname
         {
-            sites.push(BlenderNameSite {
-                file: file.file(db),
-                range,
-                spelling: BlenderNameSpelling::OpsChain,
-                declaration: false,
-            });
+            sites.push(chain_site(file.file(db), module, range));
         }
     }
 }
@@ -275,6 +411,7 @@ fn string_site(file: File, string: &ast::ExprStringLiteral, declaration: bool) -
         range,
         spelling,
         declaration,
+        chain: None,
     }
 }
 
