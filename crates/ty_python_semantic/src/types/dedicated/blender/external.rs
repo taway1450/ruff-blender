@@ -20,10 +20,14 @@
 //! Only an extension can declare: a legacy add-on or a file in no add-on gets the workspace add-ons
 //! (under `"workspace"`), the startup packages and the default add-ons alone. Under the default
 //! `"declared"`, a read that only an undeclared workspace add-on gives is still missing, and its
-//! diagnostic names that add-on ([`undeclared_registration`]). Only instance attributes read them: the class attribute
-//! (`bpy.types.Scene.cycles`), completions, `id_data` owners and the `bpy.ops` operators of
-//! another add-on still see the file's own add-on only, and a registration the other add-on makes on
-//! a branch is not reported as `blender-assumed-registration`.
+//! diagnostic names that add-on ([`undeclared_registration`]).
+//!
+//! The operators of the declared and workspace add-ons count as the file's own too
+//! ([`super::operators::operators_of`]); the startup packages' and default add-ons' are Blender's,
+//! which the stubs give. Only instance attributes read the Registered properties: the class
+//! attribute (`bpy.types.Scene.cycles`), completions and `id_data` owners still see the file's own
+//! add-on only, and a registration the other add-on makes on a branch is not reported as
+//! `blender-assumed-registration`.
 
 use ruff_python_ast::name::Name;
 use ty_blender::{DEFAULT_ADDONS, STARTUP_PACKAGES, module_addon};

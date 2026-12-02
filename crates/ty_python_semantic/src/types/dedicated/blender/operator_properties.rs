@@ -50,12 +50,13 @@ use crate::types::{
 use crate::{Db, ProgramEnvironment};
 
 use super::classes::{class_string, operator_idname};
+use super::external::undeclared_help;
 use super::imprecise::check_enum_arguments;
 use super::index::addon_in_program;
 use super::lints::{BLENDER_INVALID_OPERATOR_PROPERTY, BLENDER_UNKNOWN_OPERATOR};
 use super::operators::{
     AddonOperator, addon_operators, is_macro_class, is_operator_class, operator_call_hover,
-    operator_properties, operators_of,
+    operator_properties, operators_of, undeclared_operator_addon,
 };
 use super::properties::PropertyKind;
 use super::symbols::{blender_module_name, bpy_types_bases};
@@ -633,15 +634,7 @@ fn check_call<'db>(
         if let Some(argument) = idname_argument
             && reports_unknown_operators(db, context.program_file())
         {
-            report(
-                context,
-                &BLENDER_UNKNOWN_OPERATOR,
-                argument.range(),
-                format!(
-                    "No operator `{}` is registered by this add-on or built into Blender",
-                    idname.py_form()
-                ),
-            );
+            report_unknown_operator(context, argument.range(), idname);
         }
         return;
     };
@@ -681,6 +674,27 @@ fn report(
 ) {
     if let Some(builder) = context.report_lint(lint, range) {
         builder.into_diagnostic(message);
+    }
+}
+
+/// Reports `blender-unknown-operator` for `idname` at `range`, naming the undeclared workspace
+/// add-on that registers it, if one does.
+fn report_unknown_operator(
+    context: &InferContext<'_, '_>,
+    range: TextRange,
+    idname: &OperatorIdname,
+) {
+    let Some(builder) = context.report_lint(&BLENDER_UNKNOWN_OPERATOR, range) else {
+        return;
+    };
+    let mut diagnostic = builder.into_diagnostic(format!(
+        "No operator `{}` is registered by this add-on or built into Blender",
+        idname.py_form()
+    ));
+    let db = context.db();
+    let file = context.program_file();
+    if let Some(addon) = undeclared_operator_addon(db, file, &idname.category, Some(&idname.name)) {
+        diagnostic.help(undeclared_help(db, file, addon));
     }
 }
 
@@ -1284,15 +1298,7 @@ fn check_keymap_operator<'db>(
     let file = context.program_file();
     let Some(operator) = find_operator(db, env, file, idname) else {
         if reports_unknown_operators(db, file) {
-            report(
-                context,
-                &BLENDER_UNKNOWN_OPERATOR,
-                idname_expression.range(),
-                format!(
-                    "No operator `{}` is registered by this add-on or built into Blender",
-                    idname.py_form()
-                ),
-            );
+            report_unknown_operator(context, idname_expression.range(), idname);
         }
         return;
     };

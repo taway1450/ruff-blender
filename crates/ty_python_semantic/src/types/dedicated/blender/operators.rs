@@ -43,6 +43,7 @@ use super::addon::is_first_party;
 use super::assumptions::is_conditional_class;
 use super::classes::{derives_from, maybe_registered_classes, operator_idname};
 use super::evaluate::PropertyValue;
+use super::external::{ExternalSource, external_addons, undeclared_addons};
 use super::follow::module_by_name;
 use super::index::{AddonInProgram, addon_in_program, addon_index};
 use super::member::{annotated_property, decorator_properties};
@@ -168,17 +169,100 @@ pub(super) fn addon_operators<'db>(
     }
 }
 
-/// The operators of the add-on `file` belongs to or, for a first-party file in no add-on (a doc
-/// example, a template, a test), its own ([`script_operators`]).
+/// The operators `file` knows: those of the add-on it belongs to or, for a first-party file in no
+/// add-on (a doc example, a template, a test), its own ([`script_operators`]), then those of the
+/// add-ons it declares or, under `[blender] addon-visibility = "workspace"`, of every workspace
+/// add-on ([`visible_operators`]).
 pub(super) fn operators_of<'db>(
     db: &'db dyn Db,
     file: ProgramFile<'db>,
 ) -> Option<&'db AddonOperators<'db>> {
-    match addon_in_program(db, file) {
-        Some(key) => Some(addon_operators(db, key)),
-        None if is_first_party(db, file) => Some(script_operators(db, file)),
-        None => None,
+    (addon_in_program(db, file).is_some() || is_first_party(db, file))
+        .then(|| visible_operators(db, file))
+}
+
+/// The add-ons besides `file`'s own whose operators it knows: those it declares and, under
+/// `"workspace"`, the workspace add-ons. The startup packages' and default add-ons' operators are
+/// Blender's own, which the stubs give.
+pub(super) fn operator_addons<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+) -> impl Iterator<Item = AddonInProgram<'db>> {
+    external_addons(db, file)
+        .iter()
+        .filter(|addon| {
+            matches!(
+                addon.source,
+                ExternalSource::Declared | ExternalSource::Workspace
+            )
+        })
+        .map(|addon| addon.key)
+}
+
+/// The operators of `file`'s own add-on (or the file's own, outside an add-on) followed by those of
+/// the [`operator_addons`] that no earlier one has under the same idname: Blender keeps one operator
+/// per idname, and the file's own add-on registers after the add-ons it relies on. A macro's steps
+/// are known only when every walk was followed to its end.
+#[salsa::tracked(
+    returns(ref),
+    cycle_initial=|_, _, _, _| AddonOperators::default(),
+    heap_size=ruff_memory_usage::heap_size
+)]
+fn visible_operators<'db>(db: &'db dyn Db, file: ProgramFile<'db>) -> AddonOperators<'db> {
+    let own = match addon_in_program(db, file) {
+        Some(key) => addon_operators(db, key),
+        None => script_operators(db, file),
+    };
+    let mut merged = own.clone();
+    let mut operators = merged.operators.into_vec();
+    for key in operator_addons(db, file) {
+        let external = addon_operators(db, key);
+        merged.complete &= external.complete;
+        for operator in &external.operators {
+            if operators
+                .iter()
+                .all(|known| known.category != operator.category || known.name != operator.name)
+            {
+                operators.push(operator.clone());
+            }
+        }
     }
+    merged.operators = operators.into_boxed_slice();
+    merged
+}
+
+/// The add-on among `file`'s own and its [`operator_addons`] that registers the operator
+/// `category.name`, with that operator.
+pub(super) fn operator_owner<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    category: &str,
+    name: &str,
+) -> Option<(AddonInProgram<'db>, &'db AddonOperator<'db>)> {
+    addon_in_program(db, file)
+        .into_iter()
+        .chain(operator_addons(db, file))
+        .find_map(|key| Some((key, addon_operators(db, key).get(category, name)?)))
+}
+
+/// The workspace add-on that `file` does not see (`[blender] addon-visibility = "declared"`) whose
+/// operators have the category `category` and, when given, the name `name`.
+pub(super) fn undeclared_operator_addon<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    category: &str,
+    name: Option<&str>,
+) -> Option<&'db Name> {
+    undeclared_addons(db, file)
+        .find(|addon| {
+            addon_operators(db, addon.key)
+                .operators
+                .iter()
+                .any(|operator| {
+                    operator.category == category && name.is_none_or(|name| operator.name == name)
+                })
+        })
+        .map(|addon| &addon.name)
 }
 
 /// The operators of `file`, a first-party file in no add-on: every operator class it defines with
@@ -267,8 +351,8 @@ pub(super) fn conditional_operator<'db>(
     if !is_ops {
         return None;
     }
-    let key = addon_in_program(db, file)?;
-    let operator = addon_operators(db, key).get(category.attr.as_str(), attribute.attr.as_str())?;
+    let (key, operator) =
+        operator_owner(db, file, category.attr.as_str(), attribute.attr.as_str())?;
     is_conditional_class(db, key, operator.class).then_some(operator.class)
 }
 
@@ -347,7 +431,7 @@ fn keyword<'db>(name: Name, ty: Type<'db>) -> Parameter<'db> {
 }
 
 /// The name of `module` when it is Blender's `bpy.ops` or one of its category modules.
-fn bpy_ops_module<'db>(
+pub(super) fn bpy_ops_module<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     module: Module<'db>,

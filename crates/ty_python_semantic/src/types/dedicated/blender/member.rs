@@ -45,6 +45,7 @@ use super::external::{
 use super::follow::{Resolved, resolve_expression};
 use super::index::{RegisteredProperty, addon_in_program, file_facts, registered_properties};
 use super::mixin_self::mixin_users;
+use super::operators::{bpy_ops_module, undeclared_operator_addon};
 use super::properties::PropertyDeclaration;
 use super::symbols::{
     blender_function_name, blender_module_name, bpy_types_bases, is_bpy_types_class,
@@ -190,13 +191,32 @@ pub(crate) fn on_missing_attribute<'db>(
     let db = context.db();
     let env = context.program_environment();
     let file = context.program_file();
-    let Type::NominalInstance(instance) = receiver else {
-        return;
+    let addon = match receiver {
+        Type::NominalInstance(instance) => {
+            let Some(class) = instance.class(db, env).class_literal(db).as_static() else {
+                return;
+            };
+            undeclared_registration(db, file, class, name)
+        }
+        // `bpy.ops.<category>` and `bpy.ops.<category>.<name>`.
+        Type::ModuleLiteral(module) => {
+            let Some(module) = bpy_ops_module(db, env, module.module(db)) else {
+                return;
+            };
+            match module.strip_prefix("bpy.ops") {
+                Some("") => undeclared_operator_addon(db, file, name, None),
+                Some(category) => {
+                    let Some(category) = category.strip_prefix('.') else {
+                        return;
+                    };
+                    undeclared_operator_addon(db, file, category, Some(name))
+                }
+                None => None,
+            }
+        }
+        _ => None,
     };
-    let Some(class) = instance.class(db, env).class_literal(db).as_static() else {
-        return;
-    };
-    if let Some(addon) = undeclared_registration(db, file, class, name) {
+    if let Some(addon) = addon {
         diagnostic.help(undeclared_help(db, file, addon));
     }
 }
