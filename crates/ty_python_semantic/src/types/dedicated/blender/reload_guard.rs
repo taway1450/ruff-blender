@@ -14,7 +14,7 @@ use ruff_python_ast as ast;
 use ruff_text_size::Ranged;
 use ty_blender::{imports_submodule_by_name, in_reload_guard};
 use ty_module_resolver::{ModuleName, file_to_module, resolve_module_confident};
-use ty_python_core::ProgramFile;
+use ty_python_core::{ProgramFile, semantic_index};
 use ty_python_core::scope::ScopeId;
 
 use crate::place::explicit_global_symbol;
@@ -45,7 +45,7 @@ pub(crate) fn reload_guard_type<'db>(
     let body = &module.syntax().body;
     let id = name.id.as_str();
     if scope.file_scope_id(db).is_global() && in_reload_guard(body, name.range()) {
-        return explicit_global_symbol(db, file, id)
+        return explicit_global_symbol(db, semantic_index(db, file), id)
             .place
             .ignore_possibly_undefined()
             .or_else(|| submodule_type(db, file, id));
