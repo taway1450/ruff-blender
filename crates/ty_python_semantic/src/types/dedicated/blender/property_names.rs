@@ -50,9 +50,54 @@ pub(super) fn definition(
     offset: TextSize,
 ) -> Option<(TextRange, Vec<BlenderNavigationTarget>)> {
     let module = parsed_module(db, file.python_file(db)).load(db);
-    let (range, _, property) = name_at(db, file, &module, offset)?;
-    let target = property.and_then(|property| property_definition(db, file, &property));
-    Some((range, target.into_iter().collect()))
+    if let Some((range, _, property)) = name_at(db, file, &module, offset) {
+        let target = property.and_then(|property| property_definition(db, file, &property));
+        return Some((range, target.into_iter().collect()));
+    }
+    attribute_definition(db, file, &module, offset)
+}
+
+/// The definition of the attribute name at `offset` (`scene.my_settings`,
+/// `layout.operator("my.op").count`) when it reaches a property ty's own navigation cannot follow:
+/// a Registered property, or a property of an operator that a sink result holds.
+fn attribute_definition(
+    db: &dyn Db,
+    file: ProgramFile<'_>,
+    module: &ParsedModuleRef,
+    offset: TextSize,
+) -> Option<(TextRange, Vec<BlenderNavigationTarget>)> {
+    struct Finder<'m> {
+        offset: TextSize,
+        found: Option<&'m ast::ExprAttribute>,
+    }
+    impl<'m> SourceOrderVisitor<'m> for Finder<'m> {
+        fn visit_expr(&mut self, expr: &'m Expr) {
+            if let Expr::Attribute(attribute) = expr
+                && attribute.attr.range.contains_inclusive(self.offset)
+            {
+                self.found = Some(attribute);
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut finder = Finder {
+        offset,
+        found: None,
+    };
+    finder.visit_body(module.suite());
+    let attribute = finder.found?;
+    let env = ProgramEnvironment::from_file(file);
+    let receiver = expression_type(db, file, &attribute.value)?;
+    let property = type_property(db, &env, file, receiver, attribute.attr.as_str())?;
+    let followed = matches!(
+        property.origin,
+        PropertyOrigin::Registered(_) | PropertyOrigin::Visible(..)
+    ) || refined_operator(db, &env, receiver).is_some();
+    if !followed {
+        return None;
+    }
+    let target = property_definition(db, file, &property)?;
+    Some((attribute.attr.range, vec![target]))
 }
 
 /// See [`super::navigation::blender_references`].
@@ -94,7 +139,7 @@ pub(super) fn references(
                 }));
         }
         PropertyOrigin::Registered(_) => {}
-        PropertyOrigin::Decorator(_) | PropertyOrigin::Builtin(_) => {
+        PropertyOrigin::Decorator(_) | PropertyOrigin::Builtin(_) | PropertyOrigin::Visible(..) => {
             references.definition = definition;
         }
     }
@@ -271,15 +316,28 @@ fn property_definition<'db>(
                 Some(addon) => addon.files(db).collect(),
                 None => vec![file],
             };
-            files.into_iter().find_map(|candidate| {
-                if !source_text(db, candidate.file(db)).contains(property.name.as_str()) {
-                    return None;
-                }
-                let module = parsed_module(db, candidate.python_file(db)).load(db);
-                registration(db, candidate, &module, owner, &property.name)
-            })
+            registration_in(db, files, owner, &property.name)
+        }
+        PropertyOrigin::Visible(owner, addon) => {
+            registration_in(db, addon.files(db).collect(), owner, &property.name)
         }
     }
+}
+
+/// The first assignment among `files` that registers `name` on `owner`.
+fn registration_in<'db>(
+    db: &'db dyn Db,
+    files: Vec<ProgramFile<'db>>,
+    owner: crate::types::StaticClassLiteral<'db>,
+    name: &str,
+) -> Option<BlenderNavigationTarget> {
+    files.into_iter().find_map(|candidate| {
+        if !source_text(db, candidate.file(db)).contains(name) {
+            return None;
+        }
+        let module = parsed_module(db, candidate.python_file(db)).load(db);
+        registration(db, candidate, &module, owner, name)
+    })
 }
 
 /// The assignment `Owner.name = ...` of `file` that registers `name` on `owner`.

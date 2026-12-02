@@ -23,6 +23,7 @@ use crate::types::{StaticClassLiteral, Type};
 use crate::{Db, ProgramEnvironment};
 
 use super::classes::{class_attribute, own_binding};
+use super::external::seen_addons;
 use super::index::{addon_in_program, file_facts};
 use super::navigation::{
     BlenderNameSite, BlenderNavigationTarget, BlenderReferences, BlenderRename, bl_idname_site,
@@ -44,6 +45,8 @@ struct UiName {
 /// The class a UI name finds.
 enum UiClass<'db> {
     Addon(StaticClassLiteral<'db>),
+    /// A class of an add-on the file sees ([`seen_addons`]).
+    Visible(StaticClassLiteral<'db>),
     Builtin(BlenderNavigationTarget),
 }
 
@@ -56,7 +59,7 @@ pub(super) fn definition(
     let module = parsed_module(db, file.python_file(db)).load(db);
     let (range, _, name) = name_at(db, file, &module, offset)?;
     let target = find_class(db, file, &name).map(|class| match class {
-        UiClass::Addon(class) => class_target(db, class),
+        UiClass::Addon(class) | UiClass::Visible(class) => class_target(db, class),
         UiClass::Builtin(target) => target,
     });
     Some((range, target.into_iter().collect()))
@@ -96,6 +99,7 @@ pub(super) fn references(
             references.sites.extend(bl_idname_site(db, class));
             references.class = Some(class_target(db, class));
         }
+        UiClass::Visible(class) => references.definition = Some(class_target(db, class)),
         UiClass::Builtin(target) => references.definition = Some(target),
     }
     references
@@ -196,8 +200,8 @@ fn name_at(
     ))
 }
 
-/// The class `name` finds from `file`: the add-on's own, else Blender's class in the startup
-/// scripts' `bl_ui`, else its class in the `bpy.types` stubs.
+/// The class `name` finds from `file`: the add-on's own, else one of an add-on it sees, else
+/// Blender's class in the startup scripts' `bl_ui`, else its class in the `bpy.types` stubs.
 fn find_class<'db>(db: &'db dyn Db, file: ProgramFile<'db>, name: &UiName) -> Option<UiClass<'db>> {
     let find = |file: ProgramFile<'db>| {
         file_facts(db, file)
@@ -211,6 +215,10 @@ fn find_class<'db>(db: &'db dyn Db, file: ProgramFile<'db>, name: &UiName) -> Op
     };
     if let Some(class) = addon_files(db, file).into_iter().find_map(find) {
         return Some(UiClass::Addon(class));
+    }
+    if let Some(class) = seen_addons(db, file).find_map(|addon| addon.key.files(db).find_map(find))
+    {
+        return Some(UiClass::Visible(class));
     }
     let startup = startup_files(db, file, "bl_ui").into_iter().find_map(find);
     if let Some(class) = startup {

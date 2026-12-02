@@ -45,7 +45,8 @@ use super::external::{
 };
 use super::follow::{Resolved, resolve_expression};
 use super::index::{
-    RegisteredProperty, addon_in_program, addon_index, file_facts, registered_properties,
+    AddonInProgram, RegisteredProperty, addon_in_program, addon_index, file_facts,
+    registered_properties,
 };
 use super::mixin_self::mixin_users;
 use super::operators::{bpy_ops_module, undeclared_operator_addon};
@@ -90,11 +91,16 @@ pub(super) enum PropertyOrigin<'db> {
     Decorator(StaticClassLiteral<'db>),
     /// One of Blender's own properties, which the `bpy.types` class declares in the stubs.
     Builtin(StaticClassLiteral<'db>),
+    /// `bpy.types.Owner.name = SomeProperty()` in an add-on the file sees (one it declares, or a
+    /// workspace add-on under `[blender] addon-visibility = "workspace"`), on the owner class.
+    Visible(StaticClassLiteral<'db>, AddonInProgram<'db>),
 }
 
 /// Where the property that gives instances of `class` the attribute `name` in `file` is declared,
 /// decided as [`instance_property`] decides it, for editor navigation. A `bpy.types` class that
-/// declares `name` decides that it is Blender's own. A property of another add-on is not followed.
+/// declares `name` decides that it is Blender's own. A name no class decides is a Registered
+/// property of an add-on the file sees, when one registers it; the startup packages' and default
+/// add-ons' are not followed.
 pub(super) fn property_origin<'db>(
     db: &'db dyn Db,
     file: ProgramFile<'db>,
@@ -131,7 +137,14 @@ pub(super) fn property_origin<'db>(
                 .filter(|property| property.accepted)
                 .map(|_| Some(PropertyOrigin::Registered(base)))
         })
-        .flatten()
+        .unwrap_or_else(|| {
+            let (property, addon) = external_registration(db, file, class, name)?;
+            matches!(
+                addon.source,
+                ExternalSource::Declared | ExternalSource::Workspace
+            )
+            .then_some(PropertyOrigin::Visible(property.owner, addon.key))
+        })
 }
 
 /// The add-on Blender enables by default whose registration gives instances of `class` the
