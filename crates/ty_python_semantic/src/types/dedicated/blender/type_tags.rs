@@ -47,7 +47,7 @@ use crate::{Db, ProgramEnvironment};
 
 use super::classes::{class_string, maybe_registered_classes, mro_classes};
 use super::context_members::space_subclass;
-use super::index::addon_in_program;
+use super::external::own_and_seen_addons;
 use super::symbols::{bpy_types_class_name, is_bpy_types_class};
 
 /// The type of the struct `value_ty` once the test `<value>.<attribute> <operator> <rhs>` gave
@@ -116,7 +116,7 @@ pub(crate) fn narrow_type_tag<'db>(
     Some(UnionType::from_elements(db, env, classes))
 }
 
-/// The add-on's registered class whose `bl_idname` is `value`, when `value_ty` (a `Node`, a
+/// The registered class of the add-on, or of an add-on it sees, whose `bl_idname` is `value`, when `value_ty` (a `Node`, a
 /// `NodeSocket`, ...) is a base of it: `node.bl_idname == "MyShaderNode"` narrows a `Node` but
 /// leaves a `ShaderNode` when the add-on's class is a plain `Node`. `None` when no registered class
 /// or several have that `bl_idname` (a subclass that inherits it replaces its base in Blender, but
@@ -128,14 +128,16 @@ fn addon_class_by_idname<'db>(
     value_ty: Type<'db>,
     value: &Name,
 ) -> Option<Type<'db>> {
-    let key = addon_in_program(db, file)?;
-    let mut classes = maybe_registered_classes(db, key)
-        .into_iter()
-        .filter(|class| class_string(db, *class, "bl_idname").as_deref() == Some(value.as_str()));
-    let class = classes.next()?;
-    if classes.next().is_some() {
-        return None;
-    }
+    // The first add-on (its own, then the ones it sees) that registers a class with that idname.
+    let class = own_and_seen_addons(db, file).find_map(|key| {
+        let mut classes = maybe_registered_classes(db, key)
+            .into_iter()
+            .filter(|class| {
+                class_string(db, *class, "bl_idname").as_deref() == Some(value.as_str())
+            });
+        let class = classes.next()?;
+        Some(classes.next().is_none().then_some(class))
+    })??;
     let class_ty = instance(db, env, class);
     class_ty
         .is_subtype_of(db, env, value_ty)

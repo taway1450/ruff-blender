@@ -1,5 +1,7 @@
 //! Add-on preferences: `preferences.addons[KEY].preferences` is the add-on's own registered
-//! `AddonPreferences` class when `KEY` names the add-on.
+//! `AddonPreferences` class when `KEY` names the add-on, and another add-on's when `KEY` names an
+//! add-on it sees (declared in `uses`, or a workspace add-on under `addon-visibility =
+//! "workspace"`), by the module name it is declared as.
 //!
 //! Blender finds an add-on's preferences by its module name: `Addon.preferences` is the registered
 //! `AddonPreferences` type whose `bl_idname` equals the `Addon`'s `module`, or `None`. A class
@@ -25,6 +27,7 @@ use super::addon_key::{AddonKey, definition_key, expression_key};
 use super::classes::{
     class_attribute, definition_site, derives_from, maybe_registered_classes, only_bases,
 };
+use super::external::seen_addons;
 use super::follow::{agreed, nearest_definitions};
 use super::index::{AddonInProgram, addon_in_program, addon_index};
 use super::registration_checks::{Finding, Rule};
@@ -145,8 +148,9 @@ fn value_site(db: &dyn Db, definition: Definition<'_>) -> Site {
 }
 
 /// The type of `attribute` (`<entry>.preferences`) when its receiver is an add-on entry whose key
-/// names the add-on of `file`, and the add-on has a preferences class: an instance of that class, or
-/// of any of them when the add-on may register several.
+/// names the add-on of `file` or an add-on it sees (by the module name it declares it as, or its
+/// root package), and that add-on has a preferences class: an instance of that class, or of any of
+/// them when the add-on may register several.
 pub(super) fn preferences_load<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
@@ -154,7 +158,6 @@ pub(super) fn preferences_load<'db>(
     attribute: &ast::ExprAttribute,
     receiver: Type<'db>,
 ) -> Option<Type<'db>> {
-    let key = addon_in_program(db, file)?;
     let Type::NominalInstance(instance) = receiver else {
         return None;
     };
@@ -166,9 +169,20 @@ pub(super) fn preferences_load<'db>(
     let scope = index
         .try_expression_scope_id(&*attribute.value)?
         .to_scope_id(db, file);
-    if !entry_key(db, scope, &attribute.value).names(key.addon(db)) {
-        return None;
-    }
+    let entry = entry_key(db, scope, &attribute.value);
+    let key = addon_in_program(db, file)
+        .filter(|key| entry.names(key.addon(db)))
+        .or_else(|| {
+            seen_addons(db, file)
+                .find(|addon| match &entry {
+                    AddonKey::Literal(literal) => *literal == addon.name.as_str(),
+                    AddonKey::Module { addon: owner, path } => {
+                        path.is_empty() && owner == addon.key.addon(db)
+                    }
+                    AddonKey::Unknown => false,
+                })
+                .map(|addon| addon.key)
+        })?;
     let classes = &addon_preferences(db, key).classes;
     if classes.is_empty() {
         return None;

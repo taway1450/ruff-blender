@@ -15,7 +15,8 @@ use crate::types::{
     LiteralValueType, StaticClassLiteral, Type, binding_type, definition_expression_type_in_scope,
 };
 
-use super::index::{AddonInProgram, addon_in_program, addon_index, file_facts};
+use super::external::own_and_seen_addons;
+use super::index::{AddonInProgram, addon_index, file_facts};
 use super::operators::addon_operators;
 use super::symbols::{bpy_types_bases, is_bpy_types_class};
 use super::walk::Site;
@@ -61,16 +62,19 @@ pub(super) fn registered_class<'db>(
     file: ProgramFile<'db>,
     name: &str,
 ) -> Option<StaticClassLiteral<'db>> {
-    let key = addon_in_program(db, file)?;
     if name.contains("_OT_") {
         let idname = OperatorIdname::from_lookup(name)?;
-        return addon_operators(db, key)
-            .get(&idname.category, &idname.name)
-            .map(|operator| operator.class);
+        return own_and_seen_addons(db, file).find_map(|key| {
+            addon_operators(db, key)
+                .get(&idname.category, &idname.name)
+                .map(|operator| operator.class)
+        });
     }
-    maybe_registered_classes(db, key)
-        .into_iter()
-        .find(|class| class.name(db) == name)
+    own_and_seen_addons(db, file).find_map(|key| {
+        maybe_registered_classes(db, key)
+            .into_iter()
+            .find(|class| class.name(db) == name)
+    })
 }
 
 /// The classes of `classes` that another of them derives from. Blender never needs them

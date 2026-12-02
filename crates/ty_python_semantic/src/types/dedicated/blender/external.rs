@@ -124,6 +124,31 @@ pub(super) fn external_addons<'db>(
     addons.into_boxed_slice()
 }
 
+/// The add-ons besides `file`'s own whose classes, operators and preferences it reads as its own
+/// add-on's: those it declares and, under `"workspace"`, the workspace add-ons. The startup
+/// packages' and default add-ons' are Blender's own, which the stubs give.
+pub(super) fn seen_addons<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+) -> impl Iterator<Item = &'db ExternalAddon<'db>> {
+    external_addons(db, file).iter().filter(|addon| {
+        matches!(
+            addon.source,
+            ExternalSource::Declared | ExternalSource::Workspace
+        )
+    })
+}
+
+/// `file`'s own add-on, then its [`seen_addons`].
+pub(super) fn own_and_seen_addons<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+) -> impl Iterator<Item = AddonInProgram<'db>> {
+    addon_in_program(db, file)
+        .into_iter()
+        .chain(seen_addons(db, file).map(|addon| addon.key))
+}
+
 /// The `[blender] addon-visibility` that applies to `file`.
 pub(super) fn visibility(db: &dyn Db, file: ProgramFile<'_>) -> BlenderAddonVisibility {
     db.analysis_settings(file.file(db)).blender_addon_visibility

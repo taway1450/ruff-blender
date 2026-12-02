@@ -43,7 +43,7 @@ use super::addon::is_first_party;
 use super::assumptions::is_conditional_class;
 use super::classes::{derives_from, maybe_registered_classes, operator_idname};
 use super::evaluate::PropertyValue;
-use super::external::{ExternalSource, external_addons, undeclared_addons};
+use super::external::{own_and_seen_addons, seen_addons, undeclared_addons};
 use super::follow::module_by_name;
 use super::index::{AddonInProgram, addon_in_program, addon_index};
 use super::member::{annotated_property, decorator_properties};
@@ -181,26 +181,8 @@ pub(super) fn operators_of<'db>(
         .then(|| visible_operators(db, file))
 }
 
-/// The add-ons besides `file`'s own whose operators it knows: those it declares and, under
-/// `"workspace"`, the workspace add-ons. The startup packages' and default add-ons' operators are
-/// Blender's own, which the stubs give.
-pub(super) fn operator_addons<'db>(
-    db: &'db dyn Db,
-    file: ProgramFile<'db>,
-) -> impl Iterator<Item = AddonInProgram<'db>> {
-    external_addons(db, file)
-        .iter()
-        .filter(|addon| {
-            matches!(
-                addon.source,
-                ExternalSource::Declared | ExternalSource::Workspace
-            )
-        })
-        .map(|addon| addon.key)
-}
-
 /// The operators of `file`'s own add-on (or the file's own, outside an add-on) followed by those of
-/// the [`operator_addons`] that no earlier one has under the same idname: Blender keeps one operator
+/// the add-ons it sees ([`seen_addons`]) that no earlier one has under the same idname: Blender keeps one operator
 /// per idname, and the file's own add-on registers after the add-ons it relies on. A macro's steps
 /// are known only when every walk was followed to its end.
 #[salsa::tracked(
@@ -215,8 +197,8 @@ fn visible_operators<'db>(db: &'db dyn Db, file: ProgramFile<'db>) -> AddonOpera
     };
     let mut merged = own.clone();
     let mut operators = merged.operators.into_vec();
-    for key in operator_addons(db, file) {
-        let external = addon_operators(db, key);
+    for addon in seen_addons(db, file) {
+        let external = addon_operators(db, addon.key);
         merged.complete &= external.complete;
         for operator in &external.operators {
             if operators
@@ -231,17 +213,15 @@ fn visible_operators<'db>(db: &'db dyn Db, file: ProgramFile<'db>) -> AddonOpera
     merged
 }
 
-/// The add-on among `file`'s own and its [`operator_addons`] that registers the operator
-/// `category.name`, with that operator.
+/// The add-on among `file`'s own and the ones it sees that registers the operator `category.name`,
+/// with that operator.
 pub(super) fn operator_owner<'db>(
     db: &'db dyn Db,
     file: ProgramFile<'db>,
     category: &str,
     name: &str,
 ) -> Option<(AddonInProgram<'db>, &'db AddonOperator<'db>)> {
-    addon_in_program(db, file)
-        .into_iter()
-        .chain(operator_addons(db, file))
+    own_and_seen_addons(db, file)
         .find_map(|key| Some((key, addon_operators(db, key).get(category, name)?)))
 }
 
