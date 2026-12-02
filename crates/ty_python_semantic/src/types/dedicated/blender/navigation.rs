@@ -1,7 +1,8 @@
 //! Editor navigation for Blender's name strings: the strings Blender reads as the name of an
 //! operator (`layout.operator("my_addon.run")`), and the operator names of `bpy.ops` chains
 //! (`bpy.ops.my_addon.run()`), which ty only knows as members of a synthesised type. The names of
-//! menus, panels, headers and UI lists are in [`super::ui_class_names`].
+//! menus, panels, headers and UI lists are in [`super::ui_class_names`], property names in
+//! [`super::property_names`].
 //!
 //! Go to definition takes such a name to the class that defines it: the add-on's own class, or,
 //! for one of Blender's operators, its class in Blender's startup scripts (`bl_operators`) when
@@ -23,6 +24,7 @@ use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_expr, walk
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_blender::{IdnameFamily, OperatorIdname, folder_source_files};
+use ty_module_resolver::{ModuleName, resolve_real_module_confident};
 use ty_python_core::ProgramFile;
 use ty_python_core::definition::{Definition, DefinitionKind};
 
@@ -30,11 +32,10 @@ use crate::types::{StaticClassLiteral, Type};
 use crate::{Db, ProgramEnvironment};
 
 use super::classes::{operator_idname, own_binding};
-use super::follow::module_by_name;
 use super::index::{addon_in_program, file_facts};
 use super::operator_properties::{OperatorOrigin, find_operator, idname_string_at, idname_strings};
 use super::operators::operator_call_at;
-use super::ui_class_names;
+use super::{property_names, ui_class_names};
 
 /// Where a Blender name leads: the range to show (the class's name) inside the range of the whole
 /// statement.
@@ -56,6 +57,8 @@ pub enum BlenderNameSpelling {
     OpsChain,
     /// The idname of a menu, panel, header or UI list, which has one form.
     UiClass,
+    /// The name of a property, in a string, an attribute or a keyword.
+    Property,
 }
 
 /// A place that spells a Blender name: the contents of a string, or the name of a `bpy.ops` chain.
@@ -100,7 +103,8 @@ pub fn blender_definition<'db>(
 ) -> Option<(TextRange, Vec<BlenderNavigationTarget>)> {
     let module = parsed_module(db, file.python_file(db)).load(db);
     let Some((range, _, idname)) = operator_name_at(db, file, &module, offset) else {
-        return ui_class_names::definition(db, file, offset);
+        return ui_class_names::definition(db, file, offset)
+            .or_else(|| property_names::definition(db, file, offset));
     };
     let targets = idname
         .and_then(|idname| operator_definition(db, file, &idname))
@@ -118,7 +122,8 @@ pub fn blender_references<'db>(
 ) -> Option<BlenderReferences> {
     let module = parsed_module(db, file.python_file(db)).load(db);
     let Some((_, _, idname)) = operator_name_at(db, file, &module, offset) else {
-        return ui_class_names::references(db, file, offset);
+        return ui_class_names::references(db, file, offset)
+            .or_else(|| property_names::references(db, file, offset));
     };
     let env = ProgramEnvironment::from_file(file);
     let Some((idname, operator)) = idname.and_then(|idname| {
@@ -161,7 +166,8 @@ pub fn blender_can_rename(
 ) -> Option<Option<TextRange>> {
     let module = parsed_module(db, file.python_file(db)).load(db);
     let Some((_, site, idname)) = operator_name_at(db, file, &module, offset) else {
-        return ui_class_names::can_rename(db, file, offset);
+        return ui_class_names::can_rename(db, file, offset)
+            .or_else(|| property_names::can_rename(db, file, offset));
     };
     Some(
         idname
@@ -198,7 +204,8 @@ pub fn blender_rename(
         }
         BlenderNameSpelling::PythonForm
         | BlenderNameSpelling::CForm
-        | BlenderNameSpelling::UiClass => OperatorIdname::from_lookup(new_name),
+        | BlenderNameSpelling::UiClass
+        | BlenderNameSpelling::Property => OperatorIdname::from_lookup(new_name),
     };
     let problem = match &new {
         Some(new) => IdnameFamily::Operator.problem(&new.py_form()),
@@ -218,7 +225,9 @@ pub fn blender_rename(
         let edit = match site.spelling {
             BlenderNameSpelling::PythonForm => (site.range, new.py_form()),
             BlenderNameSpelling::CForm => (site.range, new.bl_form()),
-            BlenderNameSpelling::UiClass => (site.range, new_name.to_string()),
+            BlenderNameSpelling::UiClass | BlenderNameSpelling::Property => {
+                (site.range, new_name.to_string())
+            }
             BlenderNameSpelling::OpsChain if new.category == idname.category => {
                 (site.range, new.name.clone())
             }
@@ -485,15 +494,44 @@ fn startup_operator<'db>(
     file: ProgramFile<'db>,
     idname: &OperatorIdname,
 ) -> Option<StaticClassLiteral<'db>> {
-    let package = module_by_name(db, file, "bl_operators")?;
-    let folder = package.file(db).path(db).as_system_path()?.parent()?;
-    folder_source_files(db, folder).iter().find_map(|source| {
-        file_facts(db, ProgramFile::new(db, *source, file.program(db)))
-            .classes
-            .iter()
-            .map(|candidate| candidate.class)
-            .find(|class| operator_idname(db, *class).as_ref() == Some(idname))
-    })
+    startup_files(db, file, "bl_operators")
+        .into_iter()
+        .find_map(|source| {
+            file_facts(db, source)
+                .classes
+                .iter()
+                .map(|candidate| candidate.class)
+                .find(|class| operator_idname(db, *class).as_ref() == Some(idname))
+        })
+}
+
+/// The source files of the package `name` of Blender's startup scripts (`bl_operators`, `bl_ui`),
+/// when they are on `file`'s search path. The package is resolved to its runtime source, past any
+/// stubs of it (fake-bpy-module ships `bl_ui-stubs`), which hold no `bl_idname` values.
+pub(super) fn startup_files<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    name: &str,
+) -> Vec<ProgramFile<'db>> {
+    let env = ProgramEnvironment::from_file(file);
+    let Some(package) = ModuleName::new(name)
+        .and_then(|name| resolve_real_module_confident(db, env.resolver_environment(db), &name))
+    else {
+        return Vec::new();
+    };
+    let Some(folder) = package.file(db).and_then(|package| {
+        package
+            .path(db)
+            .as_system_path()?
+            .parent()
+            .map(ToOwned::to_owned)
+    }) else {
+        return Vec::new();
+    };
+    folder_source_files(db, &folder)
+        .iter()
+        .map(|source| ProgramFile::new(db, *source, file.program(db)))
+        .collect()
 }
 
 pub(super) fn class_target<'db>(
@@ -503,7 +541,10 @@ pub(super) fn class_target<'db>(
     definition_target(db, class.definition(db))
 }
 
-fn definition_target<'db>(db: &'db dyn Db, definition: Definition<'db>) -> BlenderNavigationTarget {
+pub(super) fn definition_target<'db>(
+    db: &'db dyn Db,
+    definition: Definition<'db>,
+) -> BlenderNavigationTarget {
     let module = parsed_module(db, definition.python_file(db)).load(db);
     BlenderNavigationTarget {
         file: definition.file(db),

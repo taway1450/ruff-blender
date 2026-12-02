@@ -44,7 +44,9 @@ use super::follow::{Resolved, resolve_expression};
 use super::index::{RegisteredProperty, addon_in_program, file_facts, registered_properties};
 use super::mixin_self::mixin_users;
 use super::properties::PropertyDeclaration;
-use super::symbols::{blender_function_name, blender_module_name, bpy_types_bases};
+use super::symbols::{
+    blender_function_name, blender_module_name, bpy_types_bases, is_bpy_types_class,
+};
 use super::{
     assumptions, context_assumptions, context_members, id_data, operator_properties, operators,
     pointer_aliases, poll_checks, preferences, subclass_members, tag_locals, tag_writes,
@@ -69,6 +71,61 @@ fn instance_property<'db>(
         Some(decided) => decided,
         None => external_registration(db, file, class, name).map(|(property, _)| &property.value),
     }
+}
+
+/// Where a property is declared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PropertyOrigin<'db> {
+    /// `name: SomeProperty()` in the body of the class.
+    Annotated(StaticClassLiteral<'db>),
+    /// `bpy.types.Owner.name = SomeProperty()` in the add-on, on the owner class.
+    Registered(StaticClassLiteral<'db>),
+    /// A decorator of the class (`@orientation_helper(...)`).
+    Decorator(StaticClassLiteral<'db>),
+    /// One of Blender's own properties, which the `bpy.types` class declares in the stubs.
+    Builtin(StaticClassLiteral<'db>),
+}
+
+/// Where the property that gives instances of `class` the attribute `name` in `file` is declared,
+/// decided as [`instance_property`] decides it, for editor navigation. A `bpy.types` class that
+/// declares `name` decides that it is Blender's own. A property of another add-on is not followed.
+pub(super) fn property_origin<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    class: StaticClassLiteral<'db>,
+    name: &str,
+) -> Option<PropertyOrigin<'db>> {
+    let registered = registered_properties(db, file);
+    let registered = registered.iter().any(|property| property.name == name);
+    class
+        .iter_mro(db, None)
+        .find_map(|base| {
+            let ClassBase::Class(base) = base else {
+                return None;
+            };
+            let base = base.class_literal(db).as_static()?;
+            if decorator_property(db, base, name).is_some() {
+                return Some(
+                    (!is_ignored_host(db, base)).then_some(PropertyOrigin::Decorator(base)),
+                );
+            }
+            if body_binds(db, base, name) {
+                if is_bpy_types_class(db, base) {
+                    return Some(Some(PropertyOrigin::Builtin(base)));
+                }
+                return Some(
+                    annotated_property(db, base, name)
+                        .filter(|_| !is_ignored_host(db, base))
+                        .map(|_| PropertyOrigin::Annotated(base)),
+                );
+            }
+            registered
+                .then(|| registered_on(db, file, base, name))
+                .flatten()
+                .filter(|property| property.accepted)
+                .map(|_| Some(PropertyOrigin::Registered(base)))
+        })
+        .flatten()
 }
 
 /// The add-on Blender enables by default whose registration gives instances of `class` the

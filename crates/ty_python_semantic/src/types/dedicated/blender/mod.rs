@@ -52,7 +52,7 @@
 //!   package imports by name.
 //! - [`navigation`]: go to definition and find references for Blender's name strings and the
 //!   operator names of `bpy.ops` chains, and [`ui_class_names`], for the idnames of menus, panels,
-//!   headers and UI lists.
+//!   headers and UI lists, and [`property_names`], for property names.
 
 mod addon;
 mod addon_key;
@@ -85,6 +85,7 @@ mod pointer_aliases;
 mod poll_checks;
 mod preferences;
 mod properties;
+mod property_names;
 mod registration_checks;
 mod reload_guard;
 mod rules;

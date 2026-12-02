@@ -4,7 +4,8 @@
 //!
 //! The idname of a class without a `bl_idname` is its class name, so renaming it renames the class
 //! too. A built-in name goes to its class in Blender's startup scripts (`bl_ui`) when they are on
-//! the search path, and otherwise to its class in the `bpy.types` stubs; it is not renamed.
+//! the search path, past any stubs of them, and otherwise to its class in the `bpy.types` stubs; it
+//! is not renamed.
 
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
 use ruff_db::source::source_text;
@@ -13,7 +14,7 @@ use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_blender::{
     IdnameFamily, PARENT_PANEL_ATTRIBUTE, UI_CLASS_OPERATOR_KEYWORD, UI_CLASS_OPERATORS,
-    UI_CLASS_SINKS, UiClassSink, folder_source_files,
+    UI_CLASS_SINKS, UiClassSink,
 };
 use ty_python_core::{ProgramFile, semantic_index};
 
@@ -22,11 +23,10 @@ use crate::types::{StaticClassLiteral, Type};
 use crate::{Db, ProgramEnvironment};
 
 use super::classes::{class_attribute, own_binding};
-use super::follow::module_by_name;
 use super::index::{addon_in_program, file_facts};
 use super::navigation::{
     BlenderNameSite, BlenderNavigationTarget, BlenderReferences, BlenderRename, bl_idname_site,
-    class_string_at, class_target, string_site,
+    class_string_at, class_target, startup_files, string_site,
 };
 use super::operator_properties::{branch_strings, receiver_class};
 use super::operators::operator_call_at;
@@ -212,13 +212,7 @@ fn find_class<'db>(db: &'db dyn Db, file: ProgramFile<'db>, name: &UiName) -> Op
     if let Some(class) = addon_files(db, file).into_iter().find_map(find) {
         return Some(UiClass::Addon(class));
     }
-    let startup = module_by_name(db, file, "bl_ui").and_then(|package| {
-        let folder = package.file(db).path(db).as_system_path()?.parent()?;
-        folder_source_files(db, folder)
-            .iter()
-            .map(|source| ProgramFile::new(db, *source, file.program(db)))
-            .find_map(find)
-    });
+    let startup = startup_files(db, file, "bl_ui").into_iter().find_map(find);
     if let Some(class) = startup {
         return Some(UiClass::Builtin(class_target(db, class)));
     }

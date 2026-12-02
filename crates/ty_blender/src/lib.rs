@@ -43,8 +43,8 @@ pub use external::{DEFAULT_ADDONS, STARTUP_PACKAGES, module_addon};
 pub use files::{addon_source_files, folder_source_files};
 pub use metadata::{MANIFEST_FILE, Manifest, REQUIRED_MANIFEST_KEYS, manifest};
 pub use names::{
-    PARENT_PANEL_ATTRIBUTE, UI_CLASS_OPERATOR_KEYWORD, UI_CLASS_OPERATORS, UI_CLASS_SINKS,
-    UiClassSink,
+    OWN_PROPERTY_ATTRIBUTE, PARENT_PANEL_ATTRIBUTE, PROPERTY_SINKS, PropertyData, PropertySink,
+    UI_CLASS_OPERATOR_KEYWORD, UI_CLASS_OPERATORS, UI_CLASS_SINKS, UiClassSink,
 };
 pub use operators::{
     EXECUTION_CONTEXTS, OPERATOR_RESULTS, OperatorIdname, SINKS, Sink, SinkResult,

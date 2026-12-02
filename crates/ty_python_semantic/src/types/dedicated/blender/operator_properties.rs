@@ -691,6 +691,16 @@ fn reports_unknown_operators<'db>(db: &'db dyn Db, file: ProgramFile<'db>) -> bo
     addon_in_program(db, file).is_some_and(|key| addon_operators(db, key).complete)
 }
 
+/// The operator whose properties a refined receiver (`OperatorProperties & P`) holds.
+pub(super) fn refined_operator<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    receiver: Type<'db>,
+) -> Option<OperatorIdname> {
+    let (_, idname, _) = refined_parts(db, env, receiver)?;
+    OperatorIdname::from_lookup(&idname)
+}
+
 /// The protocol half of a refined receiver (`OperatorProperties & P`, `KeyMapItem & K`), with the
 /// other elements.
 fn refined_parts<'db>(
