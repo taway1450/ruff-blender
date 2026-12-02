@@ -969,25 +969,32 @@ pub(super) fn idname_string_at<'db, 'm>(
     module: &'m ParsedModuleRef,
     matches: impl Fn(&ast::ExprStringLiteral) -> bool,
 ) -> Option<(&'m ast::ExprStringLiteral, Sink)> {
+    idname_strings(db, file, module, matches).into_iter().next()
+}
+
+/// Every string of `module` that `matches` and that is the idname argument of a sink, or a branch
+/// of a conditional one (`"a.b" if c else "a.c"`), in source order.
+pub(super) fn idname_strings<'db, 'm>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    module: &'m ParsedModuleRef,
+    matches: impl Fn(&ast::ExprStringLiteral) -> bool,
+) -> Vec<(&'m ast::ExprStringLiteral, Sink)> {
     struct Finder<'m, F> {
         matches: F,
-        found: Option<(&'m ast::ExprCall, &'m ast::ExprStringLiteral)>,
+        found: Vec<(&'m ast::ExprCall, &'m ast::ExprStringLiteral)>,
     }
     impl<'m, F: Fn(&ast::ExprStringLiteral) -> bool> SourceOrderVisitor<'m> for Finder<'m, F> {
         fn visit_expr(&mut self, expr: &'m Expr) {
-            if self.found.is_some() {
-                return;
-            }
             if let Expr::Call(call) = expr {
                 let first = call.arguments.args.first();
                 let keywords = call.arguments.keywords.iter().map(|keyword| &keyword.value);
-                if let Some(string) = first.into_iter().chain(keywords).find_map(|argument| {
-                    argument
-                        .as_string_literal_expr()
-                        .filter(|string| (self.matches)(string))
-                }) {
-                    self.found = Some((call, string));
-                    return;
+                for argument in first.into_iter().chain(keywords) {
+                    for string in branch_strings(argument) {
+                        if (self.matches)(string) {
+                            self.found.push((call, string));
+                        }
+                    }
                 }
             }
             walk_expr(self, expr);
@@ -995,25 +1002,47 @@ pub(super) fn idname_string_at<'db, 'm>(
     }
     let mut finder = Finder {
         matches,
-        found: None,
+        found: Vec::new(),
     };
     finder.visit_body(module.suite());
-    let (call, string) = finder.found?;
+    if finder.found.is_empty() {
+        return Vec::new();
+    }
     let env = ProgramEnvironment::from_file(file);
     let index = semantic_index(db, file);
-    let scope = index
-        .try_expression_scope_id(&*call.func)?
-        .to_scope_id(db, file);
-    let callee = infer_complete_scope_types(db, scope).try_expression_type(&*call.func)?;
-    let sink = match callee {
-        Type::Union(union) => union
-            .elements(db)
-            .iter()
-            .find_map(|element| sink_of(db, &env, *element)),
-        callee => sink_of(db, &env, callee),
-    }?;
-    let argument = call.arguments.find_argument_value(sink.parameter, 0)?;
-    (argument.range() == string.range()).then_some((string, sink))
+    finder
+        .found
+        .into_iter()
+        .filter_map(|(call, string)| {
+            let scope = index
+                .try_expression_scope_id(&*call.func)?
+                .to_scope_id(db, file);
+            let callee = infer_complete_scope_types(db, scope).try_expression_type(&*call.func)?;
+            let sink = match callee {
+                Type::Union(union) => union
+                    .elements(db)
+                    .iter()
+                    .find_map(|element| sink_of(db, &env, *element)),
+                callee => sink_of(db, &env, callee),
+            }?;
+            let argument = call.arguments.find_argument_value(sink.parameter, 0)?;
+            branch_strings(argument)
+                .any(|branch| branch.range() == string.range())
+                .then_some((string, sink))
+        })
+        .collect()
+}
+
+/// The string literal `expr` is, or the string literals of its branches when it is a conditional
+/// expression.
+fn branch_strings(expr: &Expr) -> Box<dyn Iterator<Item = &ast::ExprStringLiteral> + '_> {
+    match expr {
+        Expr::StringLiteral(string) => Box::new(std::iter::once(string)),
+        Expr::If(conditional) => {
+            Box::new(branch_strings(&conditional.body).chain(branch_strings(&conditional.orelse)))
+        }
+        _ => Box::new(std::iter::empty()),
+    }
 }
 
 /// The operator idnames that complete the string `string` when it is the idname argument of a

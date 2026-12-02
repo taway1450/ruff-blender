@@ -12,6 +12,11 @@ pub fn document_highlights(
     file: ProgramFile<'_>,
     offset: TextSize,
 ) -> Option<Vec<ReferenceTarget>> {
+    if let Some(targets) =
+        crate::blender::references(db, file, offset, ReferencesMode::DocumentHighlights)
+    {
+        return Some(targets);
+    }
     let parsed = ruff_db::parsed::parsed_module(db, file.python_file(db));
     let module = parsed.load(db);
     let model = SemanticModel::new(db, file);

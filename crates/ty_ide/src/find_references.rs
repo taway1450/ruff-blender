@@ -26,6 +26,9 @@ pub fn find_references(
     } else {
         ReferencesMode::ReferencesSkipDeclaration
     };
+    if let Some(targets) = crate::blender::references(db, file, offset, mode) {
+        return Some(targets);
+    }
 
     // A decorator's `name="..."` literal names a fixture without defining a Python symbol.
     // Start a fixture-only search before the ordinary symbol lookup below.

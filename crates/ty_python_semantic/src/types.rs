@@ -150,7 +150,8 @@ mod cyclic;
 mod dedicated;
 pub(crate) use self::dedicated::blender;
 pub use self::dedicated::blender::{
-    BlenderNavigationTarget, BlenderRuleCategory, blender_definition, blender_idname_hover,
+    BlenderNameSite, BlenderNameSpelling, BlenderNavigationTarget, BlenderReferences,
+    BlenderRuleCategory, blender_definition, blender_idname_hover, blender_references,
 };
 mod diagnostic;
 mod dict;
