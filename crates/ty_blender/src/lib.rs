@@ -45,6 +45,7 @@ pub use metadata::{MANIFEST_FILE, Manifest, REQUIRED_MANIFEST_KEYS, manifest};
 pub use names::{
     OWN_PROPERTY_ATTRIBUTE, PARENT_PANEL_ATTRIBUTE, PROPERTY_SINKS, PropertyData, PropertySink,
     UI_CLASS_OPERATOR_KEYWORD, UI_CLASS_OPERATORS, UI_CLASS_SINKS, UiClassSink,
+    property_name_problem,
 };
 pub use operators::{
     EXECUTION_CONTEXTS, OPERATOR_RESULTS, OperatorIdname, SINKS, Sink, SinkResult,

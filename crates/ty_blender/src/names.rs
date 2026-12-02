@@ -162,3 +162,54 @@ impl PropertySink {
 /// The class attribute that names a property of the class's own instances: an operator's
 /// `bl_property`, the property its search popup and `invoke_props_popup` edit.
 pub const OWN_PROPERTY_ATTRIBUTE: &str = "bl_property";
+
+/// Python's keywords, which no attribute can be named.
+const PYTHON_KEYWORDS: [&str; 35] = [
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield",
+];
+
+/// Why a property cannot be named `name`, or `None` when it can: a property is read as an
+/// attribute, so its name is an ASCII identifier and no keyword, and Blender rejects one that starts
+/// with `_`.
+pub fn property_name_problem(name: &str) -> Option<String> {
+    let mut characters = name.chars();
+    let Some(first) = characters.next() else {
+        return Some("a property name cannot be empty".to_string());
+    };
+    if first == '_' {
+        return Some(format!(
+            "Blender rejects property names that start with `_`: `{name}`"
+        ));
+    }
+    if !first.is_ascii_alphabetic() {
+        return Some(format!("`{name}` does not start with a letter"));
+    }
+    if !characters.all(|character| character.is_ascii_alphanumeric() || character == '_') {
+        return Some(format!(
+            "`{name}` has a character that is not an ASCII letter, digit or `_`"
+        ));
+    }
+    if PYTHON_KEYWORDS.contains(&name) {
+        return Some(format!("`{name}` is a Python keyword"));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::property_name_problem;
+
+    #[test]
+    fn property_names() {
+        assert!(property_name_problem("total").is_none());
+        assert!(property_name_problem("count_2").is_none());
+        assert!(property_name_problem("2count").is_some());
+        assert!(property_name_problem("_count").is_some());
+        assert!(property_name_problem("class").is_some());
+        assert!(property_name_problem("na me").is_some());
+        assert!(property_name_problem("").is_some());
+    }
+}

@@ -13,7 +13,9 @@ use ruff_db::source::source_text;
 use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_expr, walk_stmt};
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use ty_blender::{OWN_PROPERTY_ATTRIBUTE, PROPERTY_SINKS, PropertyData, PropertySink};
+use ty_blender::{
+    OWN_PROPERTY_ATTRIBUTE, PROPERTY_SINKS, PropertyData, PropertySink, property_name_problem,
+};
 use ty_python_core::definition::DefinitionState;
 use ty_python_core::scope::ScopeId;
 use ty_python_core::{ProgramFile, place_table, semantic_index, use_def_map};
@@ -26,7 +28,7 @@ use super::index::{addon_in_program, file_facts};
 use super::member::{PropertyOrigin, property_origin};
 use super::navigation::{
     BlenderNameSite, BlenderNameSpelling, BlenderNavigationTarget, BlenderReferences,
-    class_string_at, definition_target, string_site,
+    BlenderRename, class_string_at, definition_target, string_site,
 };
 use super::operator_properties::{
     OperatorOrigin, branch_strings, find_operator, receiver_class, refined_operator,
@@ -103,15 +105,56 @@ pub(super) fn references(
     Some(references)
 }
 
-/// See [`super::navigation::blender_can_rename`]. A property name is not renamed yet.
+/// See [`super::navigation::blender_can_rename`]. An Annotated or Registered property of the
+/// add-on can be renamed; one a decorator adds or one of Blender's own cannot.
 pub(super) fn can_rename(
     db: &dyn Db,
     file: ProgramFile<'_>,
     offset: TextSize,
 ) -> Option<Option<TextRange>> {
     let module = parsed_module(db, file.python_file(db)).load(db);
-    name_at(db, file, &module, offset)?;
-    Some(None)
+    let (_, site, property) = name_at(db, file, &module, offset)?;
+    Some(property.filter(is_renamable).map(|_| site.range))
+}
+
+/// See [`super::navigation::blender_rename`]: every site of the property, its declaration, its
+/// attribute accesses, its Name sites and the `bpy.ops` keywords, gets `new_name`.
+pub(super) fn rename(
+    db: &dyn Db,
+    file: ProgramFile<'_>,
+    offset: TextSize,
+    new_name: &str,
+) -> Option<Result<BlenderRename, String>> {
+    let module = parsed_module(db, file.python_file(db)).load(db);
+    let (_, _, property) = name_at(db, file, &module, offset)?;
+    if !property.as_ref().is_some_and(is_renamable) {
+        return Some(Err(
+            "only a property defined in the workspace can be renamed".to_string(),
+        ));
+    }
+    if let Some(problem) = property_name_problem(new_name) {
+        return Some(Err(format!(
+            "`{new_name}` cannot name a property: {problem}"
+        )));
+    }
+    let references = references(db, file, offset)?;
+    Some(Ok(BlenderRename {
+        edits: references
+            .sites
+            .iter()
+            .map(|site| (site.file, site.range, new_name.to_string()))
+            .collect(),
+        class: None,
+    }))
+}
+
+/// Whether `property` is declared by the add-on's own code, as an Annotated or a Registered
+/// property.
+fn is_renamable(property: &Property<'_>) -> bool {
+    matches!(
+        property.origin,
+        PropertyOrigin::Annotated(_) | PropertyOrigin::Registered(_)
+    )
 }
 
 /// The property name at `offset`: the range of its string, the site and the property, `None` when

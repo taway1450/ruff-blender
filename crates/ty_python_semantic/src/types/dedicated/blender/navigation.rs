@@ -191,7 +191,8 @@ pub fn blender_rename(
 ) -> Option<Result<BlenderRename, String>> {
     let module = parsed_module(db, file.python_file(db)).load(db);
     let Some((_, site, idname)) = operator_name_at(db, file, &module, offset) else {
-        return ui_class_names::rename(db, file, offset, new_name);
+        return ui_class_names::rename(db, file, offset, new_name)
+            .or_else(|| property_names::rename(db, file, offset, new_name));
     };
     let Some(idname) = idname.filter(|idname| own_operator(db, file, idname).is_some()) else {
         return Some(Err(
