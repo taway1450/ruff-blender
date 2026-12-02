@@ -776,15 +776,14 @@ fn typed_dict<'db>(
     Type::TypedDict(TypedDictType::from_schema_items(db, schema))
 }
 
-/// The operator whose name the cursor is on in `bpy.ops.<category>.<name>`, an add-on's or a
-/// built-in one, with the range of the name and how the call is spelled with its keywords, for
-/// hover. The synthesised operator type itself only shows its member names.
-pub(super) fn operator_call_hover<'db>(
+/// The idname of the operator whose name the cursor is on in `bpy.ops.<category>.<name>`, with
+/// the range of the name. The operator itself may not exist.
+pub(super) fn operator_call_at<'db>(
     db: &'db dyn Db,
     file: ProgramFile<'db>,
     module: &ParsedModuleRef,
     offset: TextSize,
-) -> Option<(TextRange, OperatorIdname, String)> {
+) -> Option<(TextRange, OperatorIdname)> {
     struct Finder<'m> {
         offset: TextSize,
         found: Option<&'m ast::ExprAttribute>,
@@ -828,22 +827,32 @@ pub(super) fn operator_call_hover<'db>(
         }
         _ => return None,
     };
-    let name = attribute.attr.as_str();
-    let (idname, keywords) = match operators.and_then(|operators| {
+    Some((
+        attribute.attr.range,
+        OperatorIdname::new(category, attribute.attr.as_str()),
+    ))
+}
+
+/// The operator whose name the cursor is on in `bpy.ops.<category>.<name>`, an add-on's or a
+/// built-in one, with the range of the name and how the call is spelled with its keywords, for
+/// hover. The synthesised operator type itself only shows its member names.
+pub(super) fn operator_call_hover<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    module: &ParsedModuleRef,
+    offset: TextSize,
+) -> Option<(TextRange, OperatorIdname, String)> {
+    let (range, idname) = operator_call_at(db, file, module, offset)?;
+    let env = ProgramEnvironment::from_file(file);
+    let keywords = match operators_of(db, file).and_then(|operators| {
         operators
-            .get(&category, name)
+            .get(&idname.category, &idname.name)
             .map(|operator| (operators, operator))
     }) {
-        Some((operators, operator)) => (
-            operator.idname(),
-            call_keywords(db, &env, operators, operator),
-        ),
-        None => {
-            let idname = OperatorIdname::new(category.clone(), name);
-            let keywords = builtin_keywords(db, &env, &idname)?;
-            (idname, keywords)
-        }
+        Some((operators, operator)) => call_keywords(db, &env, operators, operator),
+        None => builtin_keywords(db, &env, &idname)?,
     };
+    let (category, name) = (&idname.category, &idname.name);
     let mut call = format!("bpy.ops.{category}.{name}(execution_context, undo, *");
     for keyword in keywords {
         let name = keyword.name().map(Name::as_str).unwrap_or_default();
@@ -851,7 +860,7 @@ pub(super) fn operator_call_hover<'db>(
         let _ = write!(call, ", {name}: {ty}");
     }
     call.push(')');
-    Some((attribute.attr.range, idname, call))
+    Some((range, idname, call))
 }
 
 /// The categories and operators of `file`'s add-on that complete `receiver.`: the new categories

@@ -64,9 +64,9 @@ use ruff_text_size::Ranged;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec, smallvec_inline};
 
-mod containment;
 #[path = "dedicated/blender/assertion_narrowing.rs"]
 mod blender_assertions;
+mod containment;
 
 use self::containment::{elements_of, narrow_string_membership};
 

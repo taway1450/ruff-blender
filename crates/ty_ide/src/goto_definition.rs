@@ -17,6 +17,9 @@ pub fn goto_definition(
     file: ProgramFile<'_>,
     offset: TextSize,
 ) -> Option<RangedValue<NavigationTargets>> {
+    if let Some(targets) = crate::blender::goto_definition(db, file, offset) {
+        return Some(targets);
+    }
     let module = parsed_module(db, file.python_file(db)).load(db);
     let model = SemanticModel::new(db, file);
     let goto_target = find_goto_target(&model, &module, offset)?;

@@ -1205,9 +1205,10 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                 );
             }
         } else if let Some(definition) = definition {
-            let ty = if let Some(ty) =
-                self.blender_parameter_type(definition, default_expr.map(|default| default_type(default)))
-            {
+            let ty = if let Some(ty) = self.blender_parameter_type(
+                definition,
+                default_expr.map(|default| default_type(default)),
+            ) {
                 ty
             } else if let Some(default_expr) = default_expr {
                 let default_ty = default_type(default_expr);

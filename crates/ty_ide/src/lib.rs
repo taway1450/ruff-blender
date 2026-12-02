@@ -4,6 +4,7 @@
 )]
 mod all_symbols;
 mod annotation_expression;
+mod blender;
 mod call_hierarchy;
 mod code_action;
 mod completion;

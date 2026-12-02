@@ -149,7 +149,9 @@ mod context_manager;
 mod cyclic;
 mod dedicated;
 pub(crate) use self::dedicated::blender;
-pub use self::dedicated::blender::{BlenderRuleCategory, blender_idname_hover};
+pub use self::dedicated::blender::{
+    BlenderNavigationTarget, BlenderRuleCategory, blender_definition, blender_idname_hover,
+};
 mod diagnostic;
 mod dict;
 mod display;

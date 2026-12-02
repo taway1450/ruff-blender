@@ -14,8 +14,8 @@ use ruff_python_ast as ast;
 use ruff_text_size::Ranged;
 use ty_blender::{imports_submodule_by_name, in_reload_guard};
 use ty_module_resolver::{ModuleName, file_to_module, resolve_module_confident};
-use ty_python_core::{ProgramFile, semantic_index};
 use ty_python_core::scope::ScopeId;
+use ty_python_core::{ProgramFile, semantic_index};
 
 use crate::place::explicit_global_symbol;
 use crate::types::Type;

@@ -74,6 +74,7 @@ mod list_sources;
 mod member;
 mod mixin_self;
 mod module_dunders;
+mod navigation;
 mod operator_properties;
 mod operators;
 mod overrides;
@@ -114,6 +115,7 @@ pub(crate) use member::{
 };
 pub(crate) use mixin_self::mixin_self_bounds;
 pub(crate) use module_dunders::package_type;
+pub use navigation::{BlenderNavigationTarget, blender_definition};
 pub use operator_properties::blender_idname_hover;
 pub(crate) use operator_properties::{idname_completions, on_call};
 pub(crate) use overrides::{

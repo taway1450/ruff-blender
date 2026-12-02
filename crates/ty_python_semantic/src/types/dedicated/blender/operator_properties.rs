@@ -963,7 +963,7 @@ pub(super) fn completions<'db>(
 /// The sink call in `file` whose idname argument is the string literal that `matches` accepts,
 /// with that string. The call is found by the string first (as its first argument or a keyword),
 /// then kept only when its callee is a sink that takes the idname there.
-fn idname_string_at<'db, 'm>(
+pub(super) fn idname_string_at<'db, 'm>(
     db: &'db dyn Db,
     file: ProgramFile<'db>,
     module: &'m ParsedModuleRef,
