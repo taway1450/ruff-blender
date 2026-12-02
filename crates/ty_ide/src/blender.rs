@@ -4,7 +4,7 @@
 
 use ruff_db::files::FileRange;
 use ruff_db::parsed::parsed_module;
-use ruff_text_size::{TextRange, TextSize};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_core::ProgramFile;
 use ty_python_semantic::SemanticModel;
 use ty_python_semantic::types::{
@@ -66,13 +66,7 @@ pub(crate) fn references(
             ReferencesMode::ReferencesSkipDeclaration => mode,
             _ => ReferencesMode::References,
         };
-        let class_file = ProgramFile::new(db, class.file, file.program(db));
-        let module = parsed_module(db, class_file.python_file(db)).load(db);
-        let model = SemanticModel::new(db, class_file);
-        if let Some(target) = find_goto_target(&model, &module, class.focus_range.start()) {
-            targets
-                .extend(symbol_references(db, class_file, &target, class_mode).unwrap_or_default());
-        }
+        targets.extend(class_references(db, file, class, class_mode));
     }
     if matches!(mode, ReferencesMode::DocumentHighlights) {
         targets.retain(|target| target.file() == file.file(db));
@@ -101,16 +95,46 @@ pub fn blender_rename(
     offset: TextSize,
     new_name: &str,
 ) -> Option<Result<Vec<RangedValue<String>>, String>> {
-    let edits = semantic_rename(db, file, offset, new_name)?;
-    Some(edits.map(|edits| {
-        edits
-            .into_iter()
-            .map(|(file, range, text)| RangedValue {
-                range: FileRange::new(file, range),
-                value: text,
-            })
-            .collect()
-    }))
+    let rename = match semantic_rename(db, file, offset, new_name)? {
+        Ok(rename) => rename,
+        Err(message) => return Some(Err(message)),
+    };
+    let mut edits: Vec<RangedValue<String>> = rename
+        .edits
+        .into_iter()
+        .map(|(file, range, text)| RangedValue {
+            range: FileRange::new(file, range),
+            value: text,
+        })
+        .collect();
+    if let Some(class) = rename.class {
+        edits.extend(
+            class_references(db, file, class, ReferencesMode::RenameMultiFile)
+                .into_iter()
+                .map(|reference| RangedValue {
+                    range: reference.file_range(),
+                    value: new_name.to_string(),
+                }),
+        );
+    }
+    edits.sort_by_key(|edit| (edit.range.file(), edit.range.start()));
+    edits.dedup_by_key(|edit| edit.range);
+    Some(Ok(edits))
+}
+
+/// ty's own references of `class`, searched from its name.
+fn class_references(
+    db: &dyn Db,
+    file: ProgramFile<'_>,
+    class: BlenderNavigationTarget,
+    mode: ReferencesMode,
+) -> Vec<ReferenceTarget> {
+    let class_file = ProgramFile::new(db, class.file, file.program(db));
+    let module = parsed_module(db, class_file.python_file(db)).load(db);
+    let model = SemanticModel::new(db, class_file);
+    find_goto_target(&model, &module, class.focus_range.start())
+        .and_then(|target| symbol_references(db, class_file, &target, mode))
+        .unwrap_or_default()
 }
 
 fn navigation_target(target: BlenderNavigationTarget) -> NavigationTarget {

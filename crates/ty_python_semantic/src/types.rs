@@ -151,8 +151,8 @@ mod dedicated;
 pub(crate) use self::dedicated::blender;
 pub use self::dedicated::blender::{
     BlenderNameSite, BlenderNameSpelling, BlenderNavigationTarget, BlenderReferences,
-    BlenderRuleCategory, blender_can_rename, blender_definition, blender_idname_hover,
-    blender_references, blender_rename,
+    BlenderRename, BlenderRuleCategory, blender_can_rename, blender_definition,
+    blender_idname_hover, blender_references, blender_rename,
 };
 mod diagnostic;
 mod dict;

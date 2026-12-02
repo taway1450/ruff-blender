@@ -51,7 +51,8 @@
 //! - [`reload_guard`]: the names a reload guard (`if "bpy" in locals():`) reads and the submodules a
 //!   package imports by name.
 //! - [`navigation`]: go to definition and find references for Blender's name strings and the
-//!   operator names of `bpy.ops` chains.
+//!   operator names of `bpy.ops` chains, and [`ui_class_names`], for the idnames of menus, panels,
+//!   headers and UI lists.
 
 mod addon;
 mod addon_key;
@@ -94,6 +95,7 @@ mod tag_writes;
 mod temp_override;
 mod test_cases;
 mod type_tags;
+mod ui_class_names;
 mod vector;
 mod walk;
 
@@ -119,7 +121,7 @@ pub(crate) use mixin_self::mixin_self_bounds;
 pub(crate) use module_dunders::package_type;
 pub use navigation::{
     BlenderNameSite, BlenderNameSpelling, BlenderNavigationTarget, BlenderReferences,
-    blender_can_rename, blender_definition, blender_references, blender_rename,
+    BlenderRename, blender_can_rename, blender_definition, blender_references, blender_rename,
 };
 pub use operator_properties::blender_idname_hover;
 pub(crate) use operator_properties::{idname_completions, on_call};

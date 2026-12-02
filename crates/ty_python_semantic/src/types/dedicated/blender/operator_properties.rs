@@ -1035,7 +1035,9 @@ pub(super) fn idname_strings<'db, 'm>(
 
 /// The string literal `expr` is, or the string literals of its branches when it is a conditional
 /// expression.
-fn branch_strings(expr: &Expr) -> Box<dyn Iterator<Item = &ast::ExprStringLiteral> + '_> {
+pub(super) fn branch_strings(
+    expr: &Expr,
+) -> Box<dyn Iterator<Item = &ast::ExprStringLiteral> + '_> {
     match expr {
         Expr::StringLiteral(string) => Box::new(std::iter::once(string)),
         Expr::If(conditional) => {

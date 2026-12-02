@@ -1,6 +1,7 @@
 //! Editor navigation for Blender's name strings: the strings Blender reads as the name of an
 //! operator (`layout.operator("my_addon.run")`), and the operator names of `bpy.ops` chains
-//! (`bpy.ops.my_addon.run()`), which ty only knows as members of a synthesised type.
+//! (`bpy.ops.my_addon.run()`), which ty only knows as members of a synthesised type. The names of
+//! menus, panels, headers and UI lists are in [`super::ui_class_names`].
 //!
 //! Go to definition takes such a name to the class that defines it: the add-on's own class, or,
 //! for one of Blender's operators, its class in Blender's startup scripts (`bl_operators`) when
@@ -33,6 +34,7 @@ use super::follow::module_by_name;
 use super::index::{addon_in_program, file_facts};
 use super::operator_properties::{OperatorOrigin, find_operator, idname_string_at, idname_strings};
 use super::operators::operator_call_at;
+use super::ui_class_names;
 
 /// Where a Blender name leads: the range to show (the class's name) inside the range of the whole
 /// statement.
@@ -52,6 +54,8 @@ pub enum BlenderNameSpelling {
     CForm,
     /// The operator name of `bpy.ops.<category>.<name>`.
     OpsChain,
+    /// The idname of a menu, panel, header or UI list, which has one form.
+    UiClass,
 }
 
 /// A place that spells a Blender name: the contents of a string, or the name of a `bpy.ops` chain.
@@ -77,6 +81,15 @@ pub struct BlenderReferences {
     pub definition: Option<BlenderNavigationTarget>,
 }
 
+/// The edits of a rename, each with its new text.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BlenderRename {
+    pub edits: Vec<(File, TextRange, String)>,
+    /// A class whose name is the Blender name: ty's own rename of the class to the new name
+    /// completes the edits.
+    pub class: Option<BlenderNavigationTarget>,
+}
+
 /// The definitions of the Blender name at `offset` in `file`, with the range of the name: the
 /// whole string of a Name site, the operator name of a `bpy.ops` chain. `None` when there is no
 /// Blender name at `offset`; an empty list when the name is one nothing defines.
@@ -86,7 +99,9 @@ pub fn blender_definition<'db>(
     offset: TextSize,
 ) -> Option<(TextRange, Vec<BlenderNavigationTarget>)> {
     let module = parsed_module(db, file.python_file(db)).load(db);
-    let (range, _, idname) = operator_name_at(db, file, &module, offset)?;
+    let Some((range, _, idname)) = operator_name_at(db, file, &module, offset) else {
+        return ui_class_names::definition(db, file, offset);
+    };
     let targets = idname
         .and_then(|idname| operator_definition(db, file, &idname))
         .into_iter()
@@ -102,7 +117,9 @@ pub fn blender_references<'db>(
     offset: TextSize,
 ) -> Option<BlenderReferences> {
     let module = parsed_module(db, file.python_file(db)).load(db);
-    let (_, _, idname) = operator_name_at(db, file, &module, offset)?;
+    let Some((_, _, idname)) = operator_name_at(db, file, &module, offset) else {
+        return ui_class_names::references(db, file, offset);
+    };
     let env = ProgramEnvironment::from_file(file);
     let Some((idname, operator)) = idname.and_then(|idname| {
         let operator = find_operator(db, &env, file, &idname)?;
@@ -143,7 +160,9 @@ pub fn blender_can_rename(
     offset: TextSize,
 ) -> Option<Option<TextRange>> {
     let module = parsed_module(db, file.python_file(db)).load(db);
-    let (_, site, idname) = operator_name_at(db, file, &module, offset)?;
+    let Some((_, site, idname)) = operator_name_at(db, file, &module, offset) else {
+        return ui_class_names::can_rename(db, file, offset);
+    };
     Some(
         idname
             .and_then(|idname| own_operator(db, file, &idname))
@@ -163,9 +182,11 @@ pub fn blender_rename(
     file: ProgramFile<'_>,
     offset: TextSize,
     new_name: &str,
-) -> Option<Result<Vec<(File, TextRange, String)>, String>> {
+) -> Option<Result<BlenderRename, String>> {
     let module = parsed_module(db, file.python_file(db)).load(db);
-    let (_, site, idname) = operator_name_at(db, file, &module, offset)?;
+    let Some((_, site, idname)) = operator_name_at(db, file, &module, offset) else {
+        return ui_class_names::rename(db, file, offset, new_name);
+    };
     let Some(idname) = idname.filter(|idname| own_operator(db, file, idname).is_some()) else {
         return Some(Err(
             "only an operator defined in the workspace can be renamed".to_string(),
@@ -175,9 +196,9 @@ pub fn blender_rename(
         BlenderNameSpelling::OpsChain => {
             Some(OperatorIdname::new(idname.category.as_str(), new_name))
         }
-        BlenderNameSpelling::PythonForm | BlenderNameSpelling::CForm => {
-            OperatorIdname::from_lookup(new_name)
-        }
+        BlenderNameSpelling::PythonForm
+        | BlenderNameSpelling::CForm
+        | BlenderNameSpelling::UiClass => OperatorIdname::from_lookup(new_name),
     };
     let problem = match &new {
         Some(new) => IdnameFamily::Operator.problem(&new.py_form()),
@@ -197,6 +218,7 @@ pub fn blender_rename(
         let edit = match site.spelling {
             BlenderNameSpelling::PythonForm => (site.range, new.py_form()),
             BlenderNameSpelling::CForm => (site.range, new.bl_form()),
+            BlenderNameSpelling::UiClass => (site.range, new_name.to_string()),
             BlenderNameSpelling::OpsChain if new.category == idname.category => {
                 (site.range, new.name.clone())
             }
@@ -213,7 +235,7 @@ pub fn blender_rename(
         };
         edits.push((site.file, edit.0, edit.1));
     }
-    Some(Ok(edits))
+    Some(Ok(BlenderRename { edits, class: None }))
 }
 
 /// `Some` when the operator `idname` is the add-on's own.
@@ -300,9 +322,29 @@ fn bl_idname_string_at<'m>(
     module: &'m ParsedModuleRef,
     offset: TextSize,
 ) -> Option<(&'m ast::ExprStringLiteral, OperatorIdname)> {
+    let (class, attribute, string) = class_string_at(module, offset)?;
+    if attribute != "bl_idname" {
+        return None;
+    }
+    let idname = OperatorIdname::from_lookup(string.value.to_str())?;
+    let env = ProgramEnvironment::from_file(file);
+    match find_operator(db, &env, file, &idname)?.origin {
+        OperatorOrigin::Addon(found) if found.name(db) == class.name.as_str() => {
+            Some((string, idname))
+        }
+        _ => None,
+    }
+}
+
+/// The string at `offset` that a class body assigns to a `bl_*` attribute
+/// (`bl_idname = "my_addon.run"`), with the class and the attribute's name.
+pub(super) fn class_string_at<'m>(
+    module: &'m ParsedModuleRef,
+    offset: TextSize,
+) -> Option<(&'m ast::StmtClassDef, &'m str, &'m ast::ExprStringLiteral)> {
     struct Finder<'m> {
         offset: TextSize,
-        found: Option<(&'m ast::StmtClassDef, &'m ast::ExprStringLiteral)>,
+        found: Option<(&'m ast::StmtClassDef, &'m str, &'m ast::ExprStringLiteral)>,
     }
     impl<'m> SourceOrderVisitor<'m> for Finder<'m> {
         fn visit_stmt(&mut self, stmt: &'m Stmt) {
@@ -313,11 +355,11 @@ fn bl_idname_string_at<'m>(
                 for statement in &class.body {
                     if let Stmt::Assign(assign) = statement
                         && let [Expr::Name(target)] = assign.targets.as_slice()
-                        && target.id == "bl_idname"
+                        && target.id.starts_with("bl_")
                         && let Expr::StringLiteral(string) = &*assign.value
                         && string.range().contains_inclusive(self.offset)
                     {
-                        self.found = Some((class, string));
+                        self.found = Some((class, target.id.as_str(), string));
                         return;
                     }
                 }
@@ -330,15 +372,7 @@ fn bl_idname_string_at<'m>(
         found: None,
     };
     finder.visit_body(module.suite());
-    let (class, string) = finder.found?;
-    let idname = OperatorIdname::from_lookup(string.value.to_str())?;
-    let env = ProgramEnvironment::from_file(file);
-    match find_operator(db, &env, file, &idname)?.origin {
-        OperatorOrigin::Addon(found) if found.name(db) == class.name.as_str() => {
-            Some((string, idname))
-        }
-        _ => None,
-    }
+    finder.found
 }
 
 /// The sites of `file` that name the operator `idname`: its idname strings and the operator names
@@ -384,8 +418,11 @@ fn operator_sites(
     }
 }
 
-/// The `bl_idname` string that declares the operator `class`.
-fn bl_idname_site<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> Option<BlenderNameSite> {
+/// The `bl_idname` string that declares the class `class`.
+pub(super) fn bl_idname_site<'db>(
+    db: &'db dyn Db,
+    class: StaticClassLiteral<'db>,
+) -> Option<BlenderNameSite> {
     let (definition, _) = own_binding(db, class, "bl_idname")?;
     let DefinitionKind::Assignment(assignment) = definition.kind(db) else {
         return None;
@@ -396,7 +433,11 @@ fn bl_idname_site<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> Optio
 }
 
 /// The site of an idname string: its contents, in the form it is spelled in.
-fn string_site(file: File, string: &ast::ExprStringLiteral, declaration: bool) -> BlenderNameSite {
+pub(super) fn string_site(
+    file: File,
+    string: &ast::ExprStringLiteral,
+    declaration: bool,
+) -> BlenderNameSite {
     let range = match string.value.as_slice() {
         [part] => part.content_range(),
         _ => string.range(),
@@ -455,7 +496,10 @@ fn startup_operator<'db>(
     })
 }
 
-fn class_target<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> BlenderNavigationTarget {
+pub(super) fn class_target<'db>(
+    db: &'db dyn Db,
+    class: StaticClassLiteral<'db>,
+) -> BlenderNavigationTarget {
     definition_target(db, class.definition(db))
 }
 

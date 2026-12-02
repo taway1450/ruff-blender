@@ -683,7 +683,7 @@ fn pointer_targets<'db>(
 }
 
 /// The idname family of a class: operators and macros, or panels, menus, headers and UI lists.
-fn idname_family(db: &dyn Db, class: StaticClassLiteral<'_>) -> Option<IdnameFamily> {
+pub(super) fn idname_family(db: &dyn Db, class: StaticClassLiteral<'_>) -> Option<IdnameFamily> {
     bpy_types_bases(db, class).find_map(IdnameFamily::of_root)
 }
 
