@@ -47,6 +47,9 @@ pub struct BlenderOptions {
     /// - `"default"`: all three categories warn.
     /// - `"strict"`: all three categories are errors.
     ///
+    /// The preset also sets the default of `addon-visibility`: `"declared"` under `"strict"`,
+    /// `"workspace"` under the others.
+    ///
     /// The code is accepted under every preset. A level set in `[rules]` for a category
     /// (`blender-imprecise-annotations = "ignore"`), a rule or `all` overrides the preset.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,11 +70,14 @@ pub struct BlenderOptions {
     ///   legacy add-on declares none.
     /// - `"workspace"`: every add-on in the project, after the declared ones.
     ///
+    /// Without a value, `strictness` decides: `"declared"` under `"strict"`, `"workspace"` under
+    /// `"lenient"` and `"default"`.
+    ///
     /// Editor navigation follows the same relation: find references and rename reach the add-ons
     /// that see the add-on a name belongs to.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[option(
-        default = r#""declared""#,
+        default = r#""workspace""#,
         value_type = r#""declared" | "workspace""#,
         example = r#"
             addon-visibility = "workspace"
@@ -81,14 +87,11 @@ pub struct BlenderOptions {
 }
 
 /// A `[blender] addon-visibility` value.
-#[derive(
-    Debug, Default, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize, get_size2::GetSize,
-)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize, get_size2::GetSize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum AddonVisibility {
     /// The add-ons the manifest declares.
-    #[default]
     Declared,
     /// Every add-on in the project.
     Workspace,
@@ -104,14 +107,24 @@ pub(crate) fn with_project_analysis(
     analysis
 }
 
-/// `analysis` with the `[blender]` options of the project that `options` gives.
+/// `analysis` with the `[blender]` options of the project that `options` gives. Without an
+/// `addon-visibility`, the `strictness` preset decides it: only `"strict"` keeps an add-on to the
+/// add-ons it declares.
 pub(crate) fn with_analysis_settings(
     options: Option<&BlenderOptions>,
     mut analysis: AnalysisSettings,
 ) -> AnalysisSettings {
     let visibility = options
         .and_then(|options| options.addon_visibility.as_deref().copied())
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            let strictness = options
+                .and_then(|options| options.strictness.as_deref().copied())
+                .unwrap_or_default();
+            match strictness {
+                Strictness::Strict => AddonVisibility::Declared,
+                Strictness::Lenient | Strictness::Default => AddonVisibility::Workspace,
+            }
+        });
     analysis.blender_addon_visibility = match visibility {
         AddonVisibility::Declared => BlenderAddonVisibility::Declared,
         AddonVisibility::Workspace => BlenderAddonVisibility::Workspace,

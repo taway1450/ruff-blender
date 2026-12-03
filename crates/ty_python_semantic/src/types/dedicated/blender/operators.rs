@@ -97,6 +97,9 @@ pub(super) struct AddonOperator<'db> {
     pub(super) class: StaticClassLiteral<'db>,
     /// A macro's steps in the order `define()` added them, each in its `CATEGORY_OT_name` form.
     pub(super) steps: Box<[Name]>,
+    /// Whether the `register()` of the operator's own add-on was followed to its end, so that
+    /// `steps` holds every step of a macro. Another add-on's walk does not matter.
+    pub(super) steps_known: bool,
 }
 
 impl AddonOperator<'_> {
@@ -128,6 +131,7 @@ pub(super) fn addon_operators<'db>(
 ) -> AddonOperators<'db> {
     let classes = maybe_registered_classes(db, key);
     let walk = register_walk(db, key);
+    let complete = addon_index(db, key).complete;
     let mut operators: Vec<AddonOperator<'db>> = Vec::new();
     for class in classes {
         if !is_operator_class(db, class) {
@@ -161,11 +165,12 @@ pub(super) fn addon_operators<'db>(
             name,
             class,
             steps: steps.into_boxed_slice(),
+            steps_known: complete,
         });
     }
     AddonOperators {
         operators: operators.into_boxed_slice(),
-        complete: addon_index(db, key).complete,
+        complete,
     }
 }
 
@@ -183,8 +188,9 @@ pub(super) fn operators_of<'db>(
 
 /// The operators of `file`'s own add-on (or the file's own, outside an add-on) followed by those of
 /// the add-ons it sees ([`seen_addons`]) that no earlier one has under the same idname: Blender keeps one operator
-/// per idname, and the file's own add-on registers after the add-ons it relies on. A macro's steps
-/// are known only when every walk was followed to its end.
+/// per idname, and the file's own add-on registers after the add-ons it relies on. The result is
+/// `complete` when the file's own walk is; each operator says whether its macro steps are known
+/// ([`AddonOperator::steps_known`]).
 #[salsa::tracked(
     returns(ref),
     cycle_initial=|_, _, _, _| AddonOperators::default(),
@@ -199,7 +205,6 @@ fn visible_operators<'db>(db: &'db dyn Db, file: ProgramFile<'db>) -> AddonOpera
     let mut operators = merged.operators.into_vec();
     for addon in seen_addons(db, file) {
         let external = addon_operators(db, addon.key);
-        merged.complete &= external.complete;
         for operator in &external.operators {
             if operators
                 .iter()
@@ -302,6 +307,7 @@ fn script_operators<'db>(db: &'db dyn Db, file: ProgramFile<'db>) -> AddonOperat
             name,
             class,
             steps: Box::default(),
+            steps_known: false,
         });
     }
     AddonOperators {
@@ -575,8 +581,8 @@ fn call_keywords<'db>(
             })
             .collect();
     }
-    if !operators.complete {
-        // `define()` may have run where the walk could not follow.
+    if !operator.steps_known {
+        // `define()` may have run where the walk of the macro's add-on could not follow.
         return vec![
             Parameter::keyword_variadic(Name::new_static("kwargs"))
                 .with_annotated_type(Type::any()),

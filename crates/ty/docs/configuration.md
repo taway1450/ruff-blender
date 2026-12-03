@@ -399,10 +399,13 @@ startup packages and of the add-ons Blender enables by default.
   legacy add-on declares none.
 - `"workspace"`: every add-on in the project, after the declared ones.
 
+Without a value, `strictness` decides: `"declared"` under `"strict"`, `"workspace"` under
+`"lenient"` and `"default"`.
+
 Editor navigation follows the same relation: find references and rename reach the add-ons
 that see the add-on a name belongs to.
 
-**Default value**: `"declared"`
+**Default value**: `"workspace"`
 
 **Type**: `"declared" | "workspace"`
 
@@ -432,6 +435,9 @@ accept code the typechecker cannot prove right and only report it.
 - `"lenient"`: Assumptions warn; Implied narrowings and Imprecise annotations are ignored.
 - `"default"`: all three categories warn.
 - `"strict"`: all three categories are errors.
+
+The preset also sets the default of `addon-visibility`: `"declared"` under `"strict"`,
+`"workspace"` under the others.
 
 The code is accepted under every preset. A level set in `[rules]` for a category
 (`blender-imprecise-annotations = "ignore"`), a rule or `all` overrides the preset.
