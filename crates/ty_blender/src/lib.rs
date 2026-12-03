@@ -12,6 +12,7 @@
 mod assertions;
 mod bl_context;
 mod callbacks;
+mod class_members;
 mod context;
 mod discovery;
 mod external;
@@ -32,6 +33,7 @@ pub use callbacks::{
     CALLBACKS, Callback, CallbackKind, CallbackShape, MethodKind, PYTHON_BASE_NAMES, callback_of,
     callbacks_of, gated_by_poll, is_callback_name, is_callback_root, problem, python_base_names,
 };
+pub use class_members::{is_class_attribute, is_startup_registration};
 pub use context::{
     ContextGuarantee, TypeArgument, added_object_type, adds_object, assumes_editor,
     checked_by_call, context_guarantee, draws_in_window, is_added_object_member,

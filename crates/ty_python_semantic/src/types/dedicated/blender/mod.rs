@@ -12,7 +12,8 @@
 //! - [`index`]: the Add-on index, what an add-on's code does to Blender, gathered without inference;
 //! - [`member`]: the property behind an attribute of a Blender instance, of either origin;
 //! - [`mixin_self`]: `self` in a mixin's methods, typed by the `bpy.types` classes of its users;
-//! - [`bl_rna`]: `bl_rna.properties["name"]` as the `Property` subclass of the attribute's kind;
+//! - [`bl_rna`]: `bl_rna.properties["name"]` as the `Property` subclass of the attribute's kind, and
+//!   [`rna_class_reads`], a built-in RNA property read on the class object (`Scene.frame_start`);
 //! - [`context_members`]: the Guaranteed context members, non-None inside a Blender callback, and
 //!   the spaces a menu's idname prefix or a popover implies;
 //! - [`poll_checks`]: what a `poll()` checked, non-None in the callbacks it gates;
@@ -88,6 +89,7 @@ mod properties;
 mod property_names;
 mod registration_checks;
 mod reload_guard;
+mod rna_class_reads;
 mod rules;
 mod subclass_members;
 mod symbols;

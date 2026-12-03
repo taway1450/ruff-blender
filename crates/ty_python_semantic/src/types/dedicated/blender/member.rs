@@ -57,8 +57,8 @@ use super::symbols::{
 use super::vector::module_class;
 use super::{
     assumptions, context_assumptions, context_members, id_data, operator_properties, operators,
-    pointer_aliases, poll_checks, preferences, subclass_members, tag_locals, tag_writes,
-    temp_override,
+    pointer_aliases, poll_checks, preferences, rna_class_reads, subclass_members, tag_locals,
+    tag_writes, temp_override,
 };
 
 /// The property that gives instances of `class` the attribute `name` in `file`.
@@ -304,7 +304,7 @@ fn class_object_class<'db>(
 
 /// Whether `scope` is a function named `poll` defined in a class body (the classmethod Blender
 /// calls before an operator, gizmo group or node exists), or a lambda or comprehension inside it.
-fn in_poll<'db>(db: &'db dyn Db, scope: ScopeId<'db>) -> bool {
+pub(super) fn in_poll<'db>(db: &'db dyn Db, scope: ScopeId<'db>) -> bool {
     let file = scope.program_file(db);
     let index = semantic_index(db, file);
     let Some((function, node)) = index
@@ -474,7 +474,7 @@ fn is_registered_on_class<'db>(
 }
 
 /// Whether the body of `class` declares or assigns `name`.
-fn body_binds<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>, name: &str) -> bool {
+pub(super) fn body_binds<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>, name: &str) -> bool {
     let table = place_table(db, class.body_scope(db));
     table.symbol_id(name).is_some_and(|symbol| {
         let symbol = table.symbol(symbol);
@@ -898,6 +898,27 @@ pub(crate) fn on_load<'db>(
     {
         return Place::bound(ty).into();
     }
+    // `bpy.types.Scene.frame_start`: an RNA property the stubs declare, read on the class, is an
+    // error. A property Blender's own scripts or a visible add-on register is the declaration
+    // (`bpy.types.WindowManager.addon_filter`, which the stubs also declare).
+    if attribute.ctx.is_load()
+        && place.place.is_definitely_bound()
+        && let Some(class) = class_object_class(db, env, receiver)
+        && let Some(read) = rna_class_reads::builtin_class_read(db, class, name)
+    {
+        if let Some(ty) = class_read(context, attribute, class, name) {
+            return Place::bound(ty).into();
+        }
+        return match read {
+            rna_class_reads::BuiltinClassRead::StartupRegistration => {
+                property_deferred(db, env).map_or(place, |ty| Place::bound(ty).into())
+            }
+            rna_class_reads::BuiltinClassRead::RnaProperty(owner) => {
+                rna_class_reads::report(context, attribute, receiver, owner, name);
+                Place::bound(Type::unknown()).into()
+            }
+        };
+    }
     if place.place.is_definitely_bound() {
         return place;
     }
@@ -976,7 +997,7 @@ fn class_read<'db>(
     let db = context.db();
     let env = context.program_environment();
     let file = context.program_file();
-    let deferred = module_class(db, env, "bpy.props", "_PropertyDeferred")?;
+    let deferred = property_deferred(db, env)?;
     if let Some(property) = registration_on_class(db, file, class, name) {
         if let Some(key) = addon_in_program(db, file) {
             assumptions::report_conditional_property(
@@ -1001,6 +1022,13 @@ fn class_read<'db>(
             );
         }
     }
+    Some(deferred)
+}
+
+/// An instance of the stubs' `bpy.props._PropertyDeferred`, what `bpy.props.IntProperty()` and the
+/// other property functions return.
+fn property_deferred<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>) -> Option<Type<'db>> {
+    let deferred = module_class(db, env, "bpy.props", "_PropertyDeferred")?;
     Some(Type::instance(db, env, deferred.default_specialization(db)))
 }
 
