@@ -189,6 +189,10 @@ pub(super) fn module_by_name<'db>(
 ///
 /// This assumes the function runs after the module body: a helper called while the module is
 /// still importing, before a later rebinding, would read the earlier value instead.
+///
+/// An annotation without a value binds nothing, so a scope whose only definitions of `name` are
+/// such declarations is passed over. In a class body, `label: label` declares the field and reads
+/// the module's `label`, which is how Blender evaluates the annotation (`bl_operators/wm.py`).
 pub(super) fn nearest_definitions<'db>(
     db: &'db dyn Db,
     scope: ScopeId<'db>,
@@ -197,14 +201,23 @@ pub(super) fn nearest_definitions<'db>(
     let file = scope.program_file(db);
     let index = semantic_index(db, file);
     let own_scope = scope.file_scope_id(db);
+    let module = parsed_module(db, file.python_file(db)).load(db);
+    let in_stub = file.file(db).is_stub(db);
+    let binds =
+        |definition: &Definition<'db>| definition.kind(db).category(in_stub, &module).is_binding();
     index
         .visible_ancestor_scopes(own_scope)
         .map(|(ancestor, _)| {
             let ancestor_scope = ancestor.to_scope_id(db, file);
-            if ancestor == own_scope {
+            let definitions = if ancestor == own_scope {
                 find_symbol_in_scope(db, ancestor_scope, name)
             } else {
                 definitions_at_end(db, ancestor_scope, name)
+            };
+            if definitions.iter().any(binds) {
+                definitions
+            } else {
+                IndexSet::new()
             }
         })
         .find(|definitions| !definitions.is_empty())
