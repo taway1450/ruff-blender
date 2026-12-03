@@ -54,6 +54,7 @@ use super::properties::PropertyDeclaration;
 use super::symbols::{
     blender_function_name, blender_module_name, bpy_types_bases, is_bpy_types_class,
 };
+use super::vector::module_class;
 use super::{
     assumptions, context_assumptions, context_members, id_data, operator_properties, operators,
     pointer_aliases, poll_checks, preferences, subclass_members, tag_locals, tag_writes,
@@ -696,9 +697,9 @@ pub(crate) fn exempts_attribute_override<'db>(
 /// `context` is where a Blender rule that accepts a narrowed read reports it, at the read.
 ///
 /// When ty finds nothing, or finds it on only some arms of the receiver, a Registered property in
-/// the file's add-on gives the attribute its value type. On a class object only `del` is accepted
-/// (`del bpy.types.Scene.my_value` in `unregister()`): a plain read gives the property declaration
-/// at runtime, not the value, and stays unresolved.
+/// the file's add-on gives the attribute its value type. On a class object the attribute is the
+/// property declaration, not the value ([`class_read`]), and `del bpy.types.Scene.my_value` in
+/// `unregister()` is accepted.
 ///
 /// It also replaces names ty does find: `preferences.addons[__package__].preferences` is the
 /// add-on's own preferences class ([`preferences`]), and `bpy.ops` and operator idnames give the
@@ -825,6 +826,11 @@ pub(crate) fn on_load<'db>(
         {
             return Place::bound(Type::unknown()).into();
         }
+        if attribute.ctx.is_load()
+            && let Some(ty) = class_read(context, attribute, class, name)
+        {
+            return Place::bound(ty).into();
+        }
         return place;
     }
     match instance_value_type(db, env, file, receiver, name) {
@@ -865,6 +871,55 @@ pub(crate) fn on_load<'db>(
         // `ob.constraints[0].target`: a member only some refined subclasses declare.
         None => subclass_members::on_load(context, attribute, receiver, place).unwrap_or(place),
     }
+}
+
+/// The type of `class.name` read on the class object, when `name` is a Registered property of
+/// `class` or a base: the `bpy.props._PropertyDeferred` of the stubs.
+///
+/// `bpy.types.Scene.my_value = IntProperty()` registers the property and also stores the
+/// declaration as a class attribute, so `bpy.types.Scene.my_value` (or `type(scene).my_value`)
+/// gives the declaration back, not the value: code reads its `keywords`
+/// (`bpy.types.WindowManager.addon_filter.keywords["items"]`) or tests `hasattr` on it. An
+/// Annotated property leaves no class attribute, so `MyGroup.count` stays an error.
+///
+/// The registration is looked up as for an instance read, the file's own add-on first, then the
+/// Visible add-ons, and a read that relies on a conditional registration or a default add-on is
+/// reported the same way.
+fn class_read<'db>(
+    context: &InferContext<'db, '_>,
+    attribute: &ast::ExprAttribute,
+    class: StaticClassLiteral<'db>,
+    name: &str,
+) -> Option<Type<'db>> {
+    let db = context.db();
+    let env = context.program_environment();
+    let file = context.program_file();
+    let deferred = module_class(db, env, "bpy.props", "_PropertyDeferred")?;
+    if let Some(property) = registration_on_class(db, file, class, name) {
+        if let Some(key) = addon_in_program(db, file) {
+            assumptions::report_conditional_property(
+                context,
+                attribute,
+                key,
+                property.owner,
+                &property.name,
+            );
+        }
+    } else {
+        let (property, addon) = external_registration(db, file, class, name)?;
+        if addon.source == ExternalSource::Default {
+            assumptions::report_default_addon(context, attribute, &addon.name);
+        } else {
+            assumptions::report_conditional_property(
+                context,
+                attribute,
+                addon.key,
+                property.owner,
+                &property.name,
+            );
+        }
+    }
+    Some(Type::instance(db, env, deferred.default_specialization(db)))
 }
 
 /// The dotted source of `expression`, as far as it is names and attributes (`bpy.ops.my.run`).

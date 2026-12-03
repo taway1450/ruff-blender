@@ -27,7 +27,7 @@
 //! which the stubs give. A visible add-on's Registered properties read as the file's own do: on
 //! instances, in completions and on `id_data` owners, a registration that add-on makes only on a
 //! branch is reported as `blender-assumed-registration`, and a class read
-//! (`bpy.types.Scene.cycles`, the `_PropertyDeferred` at runtime) stays missing.
+//! (`bpy.types.Scene.cycles`) gives the declaration, the `_PropertyDeferred` it is at runtime.
 //!
 //! Editor navigation follows a name into the visible add-on that declares it, and its references
 //! cover that add-on and every workspace add-on that sees it ([`reference_files`]), from either
