@@ -198,7 +198,9 @@ fn default_addon_of<'db>(
 
 /// Adds to the `missing-attribute` diagnostic of `receiver.name` the workspace add-on that
 /// registers `name` on the receiver's class, when `file` does not see that add-on
-/// (`[blender] addon-visibility = "declared"` and no `uses` entry for it).
+/// (`[blender] addon-visibility = "declared"` and no `uses` entry for it), and why an Annotated
+/// property is missing on a class object reached through `Self` (`cls.count` in `poll`,
+/// `type(self).count`), see [`on_instance_only_attribute`].
 pub(crate) fn on_missing_attribute<'db>(
     context: &InferContext<'db, '_>,
     receiver: Type<'db>,
@@ -208,6 +210,7 @@ pub(crate) fn on_missing_attribute<'db>(
     let db = context.db();
     let env = context.program_environment();
     let file = context.program_file();
+    on_instance_only_attribute(context, receiver, name, diagnostic);
     let addon = match receiver {
         Type::NominalInstance(instance) => {
             let Some(class) = instance.class(db, env).class_literal(db).as_static() else {
@@ -236,6 +239,85 @@ pub(crate) fn on_missing_attribute<'db>(
     if let Some(addon) = addon {
         diagnostic.help(undeclared_help(db, file, addon));
     }
+}
+
+/// Explains the `missing-attribute` diagnostic of `receiver.name` on a class object, when `name`
+/// is an Annotated property: ty says the attribute is only on instances, and Blender adds why.
+///
+/// Registration reads `count: IntProperty()` from the class's annotations and leaves no class
+/// attribute, so `MyGroup.count` raises `AttributeError` before and after registration: the value
+/// is on an instance, the declaration in `__annotations__`. In a `poll` classmethod
+/// (`cls.count`) there is no instance at all.
+pub(crate) fn on_instance_only_attribute<'db>(
+    context: &InferContext<'db, '_>,
+    receiver: Type<'db>,
+    name: &str,
+    diagnostic: &mut ruff_db::diagnostic::Diagnostic,
+) {
+    let db = context.db();
+    let Some(class) = class_object_class(db, context.program_environment(), receiver) else {
+        return;
+    };
+    let Some(declaring) = class.iter_mro(db, None).find_map(|base| match base {
+        ClassBase::Class(base) => base
+            .class_literal(db)
+            .as_static()
+            .filter(|base| body_binds(db, *base, name)),
+        _ => None,
+    }) else {
+        return;
+    };
+    if annotated_property(db, declaring, name).is_none() || is_ignored_host(db, declaring) {
+        return;
+    }
+    diagnostic.help(format_args!(
+        "Blender makes the annotated property `{name}` an attribute of each instance; the class \
+         keeps only its declaration, `{}.__annotations__[\"{name}\"]`",
+        declaring.name(db),
+    ));
+    if in_poll(db, context.scope()) {
+        diagnostic.help(format_args!(
+            "Blender calls `poll` on the class, without an instance, so it cannot read `{name}`",
+        ));
+    }
+}
+
+/// The class behind a class-object receiver, also one reached through `Self` (`cls` in a
+/// classmethod, `type(self)`), whose upper bound is an instance of the enclosing class.
+fn class_object_class<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    receiver: Type<'db>,
+) -> Option<StaticClassLiteral<'db>> {
+    if let Type::SubclassOf(subclass_of) = receiver
+        && let SubclassOfInner::TypeVar(typevar) = subclass_of.subclass_of()
+    {
+        let Some(TypeVarBoundOrConstraints::UpperBound(Type::NominalInstance(instance))) =
+            typevar.typevar(db).bound_or_constraints(db, env)
+        else {
+            return None;
+        };
+        return instance.class(db, env).class_literal(db).as_static();
+    }
+    class_receiver(db, receiver)
+}
+
+/// Whether `scope` is a function named `poll` defined in a class body (the classmethod Blender
+/// calls before an operator, gizmo group or node exists), or a lambda or comprehension inside it.
+fn in_poll<'db>(db: &'db dyn Db, scope: ScopeId<'db>) -> bool {
+    let file = scope.program_file(db);
+    let index = semantic_index(db, file);
+    let Some((function, node)) = index
+        .ancestor_scopes(scope.file_scope_id(db))
+        .find_map(|(id, ancestor)| ancestor.node().as_function().map(|node| (id, node)))
+    else {
+        return false;
+    };
+    let in_class_body = index
+        .parent_scope_id(function)
+        .is_some_and(|parent| index.scope(parent).node().as_class().is_some());
+    let module = parsed_module(db, file.python_file(db)).load(db);
+    in_class_body && node.node(&module).name.as_str() == "poll"
 }
 
 /// The property that the add-on of `file` gives instances of `class` for `name` (see

@@ -12000,11 +12000,17 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                     };
 
                     if bound_on_instance {
-                        builder.into_diagnostic(format_args!(
+                        let mut diagnostic = builder.into_diagnostic(format_args!(
                             "Attribute `{attr_name}` can only be accessed on instances, \
                             not on the class object `{}` itself.",
                             value_type.display(db, env)
                         ));
+                        crate::types::blender::on_instance_only_attribute(
+                            &self.context,
+                            value_type,
+                            attr_name,
+                            &mut diagnostic,
+                        );
                         return fallback();
                     }
 
