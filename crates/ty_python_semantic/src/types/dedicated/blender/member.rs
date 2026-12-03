@@ -635,7 +635,10 @@ fn checked_registration_type<'db>(
             .collect::<Vec<_>>()
     };
     let registrations: Vec<&RegisteredProperty<'db>> = match addon_in_program(db, file) {
-        Some(addon) => addon.files(db).flat_map(registrations).collect(),
+        Some(addon) => addon
+            .files_seen_from(db, file)
+            .flat_map(registrations)
+            .collect(),
         None => registrations(file),
     };
     let property = class.iter_mro(db, None).find_map(|base| {

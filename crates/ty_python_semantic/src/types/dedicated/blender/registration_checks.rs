@@ -48,6 +48,7 @@ pub(super) enum Rule {
     PreferencesIdname,
     RegisteredBase,
     MissingCallback,
+    RestrictedContext,
 }
 
 /// One registration or preferences mistake, at a place in one of the add-on's files.
@@ -84,6 +85,7 @@ pub(super) fn registration_findings<'db>(
     checks.registered_bases(register);
     checks.missing_callbacks(register, &classes);
     checks.unregister_mismatch(register, unregister);
+    checks.restricted_reads(register);
     let mut seen = FxHashSet::default();
     checks
         .findings
@@ -294,6 +296,39 @@ impl<'db> Checks<'db> {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// `blender-restricted-context`: a read of `bpy.context` or `bpy.data` that their stand-ins
+    /// refuse, while Blender imports the add-on or runs its `register()`, and a stand-in bound to
+    /// a module-level name or a class attribute then. Reads in what Blender calls later (a timer,
+    /// a handler) see the real context and are left out. A walk that gave up still reports what
+    /// it saw: every read it found does run.
+    fn restricted_reads(&mut self, register: &Walk<'db>) {
+        for event in &register.events {
+            let Event::RestrictedRead {
+                site,
+                read,
+                deferred: false,
+            } = event
+            else {
+                continue;
+            };
+            let path = read.object.path();
+            let stand_in = read.object.stand_in();
+            let message = match &read.member {
+                Some(member) => format!(
+                    "`{path}.{member}` is read while Blender imports the add-on or runs its \
+                     `register()`, where `{path}` is {stand_in}: the read raises `AttributeError` \
+                     and the add-on fails to enable"
+                ),
+                None => format!(
+                    "`{path}` is bound while Blender imports the add-on, where it is {stand_in}: \
+                     the name keeps the stand-in, so reading another member through it raises \
+                     `AttributeError` later"
+                ),
+            };
+            self.report(Rule::RestrictedContext, *site, message);
         }
     }
 

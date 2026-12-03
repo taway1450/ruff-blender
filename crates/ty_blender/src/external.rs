@@ -11,7 +11,7 @@
 use ruff_db::Db;
 use ruff_db::system::SystemPath;
 
-use crate::discovery::{Addon, AddonKind, existing_file};
+use crate::discovery::{Addon, AddonKind, existing_file, is_startup_folder};
 use crate::metadata::MANIFEST_FILE;
 
 /// The packages under `scripts/startup` that register properties: Blender imports and registers
@@ -32,12 +32,15 @@ pub const DEFAULT_ADDONS: [&str; 8] = [
 ];
 
 /// The add-on Blender imports as the module `name` from the file `module`: the package around an
-/// `__init__.py` (an extension when it has a manifest), or the single file.
+/// `__init__.py` (an extension when it has a manifest), or the single file; a startup unit when it
+/// sits in a `startup` folder (`bl_ui`), as [`crate::addon_for_path`] finds it.
 pub fn module_addon(db: &dyn Db, name: &str, module: &SystemPath) -> Option<Addon> {
     if module.file_name() == Some("__init__.py") {
         let root = module.parent()?;
         let kind = if existing_file(db, &root.join(MANIFEST_FILE)).is_some() {
             AddonKind::Extension
+        } else if root.parent().is_some_and(is_startup_folder) {
+            AddonKind::StartupPackage
         } else {
             AddonKind::LegacyPackage
         };
@@ -47,8 +50,13 @@ pub fn module_addon(db: &dyn Db, name: &str, module: &SystemPath) -> Option<Addo
             name: name.to_string(),
         });
     }
+    let kind = if module.parent().is_some_and(is_startup_folder) {
+        AddonKind::StartupModule
+    } else {
+        AddonKind::SingleFile
+    };
     Some(Addon {
-        kind: AddonKind::SingleFile,
+        kind,
         root: module.to_path_buf(),
         name: name.to_string(),
     })

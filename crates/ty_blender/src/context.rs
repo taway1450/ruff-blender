@@ -192,14 +192,27 @@ const OBJECT_TYPES: &[&str] = &[
     "SPEAKER",
 ];
 
-/// Whether the file at `path` is a preset: a Python file in a folder named `presets`
-/// (`scripts/presets/camera/1_inch.py`, an add-on's `presets/<subdir>/`). Blender runs a preset with
-/// the context of the panel or menu that applies it (`script.execute_preset`).
+/// Whether the file at `path` is a preset that a panel or menu applies: a Python file in a folder
+/// named `presets` (`scripts/presets/camera/1_inch.py`, an add-on's `presets/<subdir>/`). Blender
+/// runs such a preset with the context of the panel or menu that applies it
+/// (`script.execute_preset`). A keymap preset (`presets/keyconfig/`) is not one: Blender runs it
+/// when it loads a key configuration (`bpy.utils.keyconfig_set`), with no panel's context.
 pub fn is_preset_path(path: &str) -> bool {
-    path.split(['/', '\\'])
-        .rev()
-        .skip(1)
-        .any(|folder| folder == "presets")
+    let folders: Vec<&str> = path.split(['/', '\\']).collect();
+    let folders = folders.split_last().map_or(&[][..], |(_, folders)| folders);
+    folders
+        .iter()
+        .rposition(|folder| *folder == "presets")
+        .is_some_and(|presets| folders.get(presets + 1) != Some(&"keyconfig"))
+}
+
+/// The operator whose redo panel or file browser applies the preset at `path`, as Blender names
+/// its folder (`WM_PT_operator_presets`): `presets/operator/export_scene.fbx/` for
+/// `EXPORT_SCENE_OT_fbx`. Such a preset reads `bpy.context.active_operator` as that operator.
+pub fn preset_operator(path: &str) -> Option<&str> {
+    let mut folders = path.split(['/', '\\']).rev().skip(1);
+    let operator = folders.next()?;
+    (folders.next()? == "operator" && folders.next()? == "presets").then_some(operator)
 }
 
 /// The struct a preset at `path` reads the context member `member` as, when the panel that applies
@@ -353,7 +366,7 @@ mod tests {
         ContextGuarantee, TypeArgument, added_object_type, adds_object, assumes_editor,
         context_guarantee, draws_in_window, is_added_object_member, is_assumed_context_member,
         is_editor_member, is_preset_path, is_tool_draw_settings, menu_space_type,
-        preset_member_struct, preset_set_pointer, runs_in_editor,
+        preset_member_struct, preset_operator, preset_set_pointer, runs_in_editor,
     };
 
     #[test]
@@ -524,6 +537,18 @@ mod tests {
         assert!(is_preset_path("C:\\addon\\presets\\x\\a.py"));
         assert!(!is_preset_path("scripts/presets.py"));
         assert!(!is_preset_path("addon/operators/presets_menu.py"));
+        assert!(!is_preset_path("scripts/presets/keyconfig/Blender.py"));
+        assert!(!is_preset_path(
+            "scripts/presets/keyconfig/keymap_data/blender_default.py"
+        ));
+        assert!(is_preset_path(
+            "scripts/presets/operator/export_scene.fbx/unity.py"
+        ));
+        assert_eq!(
+            preset_operator("scripts/presets/operator/export_scene.fbx/unity.py"),
+            Some("export_scene.fbx")
+        );
+        assert_eq!(preset_operator("scripts/presets/camera/1_inch.py"), None);
     }
 
     #[test]

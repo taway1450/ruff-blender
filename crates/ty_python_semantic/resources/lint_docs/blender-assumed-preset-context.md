@@ -1,15 +1,18 @@
 ## What it does
 
 Checks the module-level reads of a member of `bpy.context` in a preset, a Python file in a folder
-named `presets` (`bpy.context.camera` in `presets/camera/1_inch.py`). `scene`, `view_layer`,
-`tool_settings` and `collection` are reported by `blender-assumed-context-member` instead, and a
-read in a function of the file is not checked.
+named `presets` (`bpy.context.camera` in `presets/camera/1_inch.py`); a keymap preset
+(`presets/keyconfig/`), which Blender runs when it loads a key configuration, is not one. `scene`,
+`view_layer`, `tool_settings` and `collection` are reported by `blender-assumed-context-member`
+instead, and a read in a function of the file is not checked.
 
 The read is typed without `None`. Where the panel that applies a preset folder shows only for one
 struct, the member is read as that struct (`active_strip` as a `TextStrip` in the sequencer's
 text-style presets, `fluid` as a domain in the fluid presets), and a pointer the panel requires is
-read as set and reported too (`material.grease_pencil` in a Grease Pencil material preset). A read
-that the code only tests for truth or `None` is not reported.
+read as set and reported too (`material.grease_pencil` in a Grease Pencil material preset). An
+operator preset (`presets/operator/export_scene.fbx/`) reads `active_operator` as the add-on's
+operator class with that idname, which its redo panel or file browser applies it to. A read that the
+code only tests for truth or `None` is not reported.
 
 The rule belongs to the category `blender-assumptions`.
 

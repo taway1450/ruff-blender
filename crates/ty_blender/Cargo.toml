@@ -22,6 +22,7 @@ ruff_text_size = { workspace = true }
 
 get-size2 = { workspace = true }
 salsa = { workspace = true }
+regex = { workspace = true }
 toml = { workspace = true }
 
 [lints]

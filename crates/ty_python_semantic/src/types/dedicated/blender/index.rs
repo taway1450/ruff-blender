@@ -7,7 +7,7 @@
 //! 1. the `register()` walk ([`register_walk`]) follows `register()` through first-party code, shared
 //!    libraries included, to the classes it registers and the properties it assigns;
 //! 2. when the walk gives up (an `auto_load` module that discovers classes at runtime), the
-//!    directory walk fills in: `addon_source_files` (in `ty_blender`) lists the add-on's `.py`
+//!    directory walk fills in: `addon_shipped_files` (in `ty_blender`) lists the `.py`
 //!    files, and [`file_facts`] scans each file syntactically for registrations and Blender
 //!    classes, resolved through the definitions of names (the shared follower,
 //!    [`resolve_expression`]), never by inferring the file: inferring `register()` would read the
@@ -25,7 +25,7 @@ use ruff_python_ast::statement_visitor::{StatementVisitor, walk_stmt};
 use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{self as ast, Expr};
 use ruff_text_size::{Ranged, TextRange};
-use ty_blender::{Addon, REGISTRABLE_ROOTS, addon_source_files};
+use ty_blender::{Addon, REGISTRABLE_ROOTS, addon_shipped_files, addon_source_files};
 use ty_python_core::{Program, ProgramFile, semantic_index};
 
 use crate::Db;
@@ -158,15 +158,45 @@ pub(super) fn addon_in_program<'db>(
 /// unit: Blender registers `bpy.types.Scene.x = PointerProperty(...)` the same way whichever script
 /// runs it, so the file's own registrations, at module level or in any function, are its Registered
 /// properties ([`own_registered_properties`]). Another such file's registrations stay unknown to it.
+///
+/// A file of an add-on that its build leaves out (a development script, a check) is such a script
+/// too, run in Blender with the add-on enabled: its own registrations come first, then the add-on's
+/// ([`unshipped_registered_properties`]).
 pub(super) fn registered_properties<'db>(
     db: &'db dyn Db,
     file: ProgramFile<'db>,
 ) -> &'db [RegisteredProperty<'db>] {
     match addon_in_program(db, file) {
+        Some(_) if !is_shipped_file(db, file) => unshipped_registered_properties(db, file),
         Some(addon) => &addon_index(db, addon).registered_properties,
         None if is_first_party(db, file) => own_registered_properties(db, file),
         None => &[],
     }
+}
+
+/// Whether `file`, a file of an add-on, is one its build ships ([`AddonInProgram::files`]). `true`
+/// for a file in no add-on.
+#[salsa::tracked(heap_size=ruff_memory_usage::heap_size)]
+pub(super) fn is_shipped_file<'db>(db: &'db dyn Db, file: ProgramFile<'db>) -> bool {
+    addon_in_program(db, file).is_none_or(|addon| addon.files(db).any(|shipped| shipped == file))
+}
+
+/// The Registered properties of `file`, a file of an add-on that its build leaves out: its own
+/// registrations, at module level or in any function, then those of its add-on.
+#[salsa::tracked(
+    returns(deref),
+    cycle_initial=|_, _, _, _| Box::default(),
+    heap_size=ruff_memory_usage::heap_size
+)]
+fn unshipped_registered_properties<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+) -> Box<[RegisteredProperty<'db>]> {
+    let own = file_facts(db, file).registered_properties.iter();
+    let addon = addon_in_program(db, file)
+        .map(|addon| addon_index(db, addon).registered_properties.as_ref())
+        .unwrap_or_default();
+    own.chain(addon).cloned().collect()
 }
 
 /// The registrations of `file`, a first-party file in no add-on, in source order.
@@ -195,12 +225,34 @@ pub(super) struct AddonInProgram<'db> {
 }
 
 impl<'db> AddonInProgram<'db> {
-    /// The add-on's files, in file-walk order.
+    /// The add-on's files that its build ships ([`addon_shipped_files`]), in file-walk order: the
+    /// files whose code is part of what the add-on does in Blender.
     pub(super) fn files(self, db: &'db dyn Db) -> impl Iterator<Item = ProgramFile<'db>> {
+        let program = self.program(db);
+        addon_shipped_files(db, self.addon(db))
+            .into_iter()
+            .map(move |file| ProgramFile::new(db, file, program))
+    }
+
+    /// Every file of the add-on, those its build leaves out included (a check script, a test), in
+    /// file-walk order: the files a search for a name's references covers.
+    pub(super) fn all_files(self, db: &'db dyn Db) -> impl Iterator<Item = ProgramFile<'db>> {
         let program = self.program(db);
         addon_source_files(db, self.addon(db))
             .into_iter()
             .map(move |file| ProgramFile::new(db, file, program))
+    }
+
+    /// The files whose code `file`, a file of the add-on, sees as the add-on's: the shipped ones
+    /// ([`Self::files`]), and `file` itself when the build leaves it out. A check script sees its
+    /// own classes, but no shipped file sees them.
+    pub(super) fn files_seen_from(
+        self,
+        db: &'db dyn Db,
+        file: ProgramFile<'db>,
+    ) -> impl Iterator<Item = ProgramFile<'db>> {
+        let unshipped = (!is_shipped_file(db, file)).then_some(file);
+        self.files(db).chain(unshipped)
     }
 }
 

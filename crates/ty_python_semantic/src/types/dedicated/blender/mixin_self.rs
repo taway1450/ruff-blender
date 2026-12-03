@@ -111,7 +111,10 @@ pub(super) fn mixin_users<'db>(
         .as_system_path()
         .and_then(SystemPath::parent);
     let files: Box<[File]> = match (addon_in_program(db, file), folder) {
-        (Some(addon), _) => addon.files(db).map(|file| file.file(db)).collect(),
+        (Some(addon), _) => addon
+            .files_seen_from(db, file)
+            .map(|file| file.file(db))
+            .collect(),
         (None, Some(folder)) => folder_source_files(db, folder).into(),
         (None, None) => Box::new([file.file(db)]),
     };

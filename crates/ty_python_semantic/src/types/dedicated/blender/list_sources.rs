@@ -119,7 +119,7 @@ fn list_sources<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> ListSou
         .as_system_path()
         .and_then(SystemPath::parent);
     let files: Vec<ProgramFile<'db>> = match (addon_in_program(db, file), folder) {
-        (Some(addon), _) => addon.files(db).collect(),
+        (Some(addon), _) => addon.files_seen_from(db, file).collect(),
         (None, Some(folder)) => folder_source_files(db, folder)
             .into_iter()
             .map(|source: File| ProgramFile::new(db, source, file.program(db)))

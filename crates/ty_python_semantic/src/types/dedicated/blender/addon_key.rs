@@ -287,7 +287,7 @@ fn dunder_key<'db>(db: &'db dyn Db, file: ProgramFile<'db>, name: &str) -> Addon
     let Some(path) = file.file(db).path(db).as_system_path() else {
         return AddonKey::Unknown;
     };
-    if addon.kind == AddonKind::SingleFile {
+    if addon.kind.is_module() {
         // A top-level module: `__name__` is the add-on, `__package__` is empty.
         return if package {
             AddonKey::Literal(String::new())

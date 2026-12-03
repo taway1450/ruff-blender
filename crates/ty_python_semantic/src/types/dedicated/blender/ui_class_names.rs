@@ -83,7 +83,10 @@ pub(super) fn references(
     };
     let files = match defining {
         Some(defining) => reference_files(db, file, defining),
-        None => addon_files(db, file),
+        None => match addon_in_program(db, file) {
+            Some(addon) => addon.all_files(db).collect(),
+            None => vec![file],
+        },
     };
     let mut references = BlenderReferences::default();
     for candidate in files {
@@ -262,7 +265,7 @@ fn find_class<'db>(db: &'db dyn Db, file: ProgramFile<'db>, name: &UiName) -> Op
 /// The files of `file`'s add-on, or `file` alone when it belongs to none.
 fn addon_files<'db>(db: &'db dyn Db, file: ProgramFile<'db>) -> Vec<ProgramFile<'db>> {
     match addon_in_program(db, file) {
-        Some(addon) => addon.files(db).collect(),
+        Some(addon) => addon.files_seen_from(db, file).collect(),
         None => vec![file],
     }
 }

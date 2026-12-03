@@ -153,7 +153,7 @@ pub(super) fn reference_files<'db>(
     file: ProgramFile<'db>,
     defining: AddonInProgram<'db>,
 ) -> Vec<ProgramFile<'db>> {
-    let mut files: Vec<ProgramFile<'db>> = defining.files(db).collect();
+    let mut files: Vec<ProgramFile<'db>> = defining.all_files(db).collect();
     for user in workspace_addons(db, file) {
         if user.key == defining {
             continue;
@@ -164,7 +164,7 @@ pub(super) fn reference_files<'db>(
                 seen_addons(db, user_file).any(|addon| addon.key == defining)
             });
         if sees {
-            files.extend(user.key.files(db));
+            files.extend(user.key.all_files(db));
         }
     }
     if !files.contains(&file) {

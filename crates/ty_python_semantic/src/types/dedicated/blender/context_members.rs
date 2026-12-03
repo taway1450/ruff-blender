@@ -61,6 +61,7 @@ use super::lints::{
 use super::member::without_none;
 use super::overrides::callback_root;
 use super::poll_checks::is_tested_read;
+use super::restricted::is_restricted_read;
 use super::symbols::bpy_types_class_name;
 use super::vector::module_class;
 
@@ -156,6 +157,7 @@ fn assumed_member<'db>(
     let scope = function.unwrap_or_else(|| global_scope(db, context.program_file()));
     if narrowed.place != place.place
         && !is_tested_read(db, scope, attribute)
+        && !is_restricted_read(context, attribute)
         && let Some(ty) = narrowed.place.ignore_possibly_undefined()
         && let Some(builder) = context.report_lint(&BLENDER_ASSUMED_CONTEXT_MEMBER, attribute)
     {
@@ -316,7 +318,7 @@ pub(super) fn popover_sites_of<'db>(
             .collect::<Vec<_>>()
     };
     match addon_in_program(db, file) {
-        Some(addon) => addon.files(db).flat_map(sites).collect(),
+        Some(addon) => addon.files_seen_from(db, file).flat_map(sites).collect(),
         None => sites(file),
     }
 }
@@ -339,7 +341,7 @@ fn is_import_operator<'db>(
             .any(|operator| operator == idname)
     };
     match addon_in_program(db, file) {
-        Some(addon) => addon.files(db).any(names),
+        Some(addon) => addon.files_seen_from(db, file).any(names),
         None => names(file),
     }
 }

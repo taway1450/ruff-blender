@@ -176,6 +176,15 @@ declare_lint! {
 }
 
 declare_lint! {
+    #[doc = include_str!("../../../../resources/lint_docs/blender-restricted-context.md")]
+    pub(crate) static BLENDER_RESTRICTED_CONTEXT = {
+        summary: "detects a read of `bpy.context` or `bpy.data` that raises while Blender imports an add-on and runs its `register()`",
+        status: LintStatus::stable("0.0.97"),
+        default_level: Level::Error,
+    }
+}
+
+declare_lint! {
     #[doc = include_str!("../../../../resources/lint_docs/blender-unknown-operator.md")]
     pub(crate) static BLENDER_UNKNOWN_OPERATOR = {
         summary: "detects an operator idname that names neither an operator of the add-on nor one of Blender's",
@@ -441,6 +450,7 @@ pub(crate) fn register_lints(registry: &mut LintRegistryBuilder) {
     registry.register_lint(&BLENDER_UNREGISTERED_CLASS);
     registry.register_lint(&BLENDER_UNREACHABLE_REGISTRATION);
     registry.register_lint(&BLENDER_UNREGISTER_MISMATCH);
+    registry.register_lint(&BLENDER_RESTRICTED_CONTEXT);
     registry.register_lint(&BLENDER_UNKNOWN_OPERATOR);
     registry.register_lint(&BLENDER_PREFERENCES_IDNAME);
     registry.register_lint(&BLENDER_INVALID_OVERRIDE);
@@ -498,7 +508,7 @@ pub(crate) fn file_diagnostics<'db>(
     );
     if let Some(addon) = addon {
         check_metadata(&context, addon);
-        check_entry_points(&context, &env, file, &module);
+        check_entry_points(&context, &env, file, &module, addon.kind.is_startup());
     }
     if first_party {
         check_properties(&context, &module);
@@ -530,6 +540,7 @@ fn report_findings(context: &InferContext, findings: &[Finding]) {
             Rule::UnregisteredClass => &BLENDER_UNREGISTERED_CLASS,
             Rule::UnreachableRegistration => &BLENDER_UNREACHABLE_REGISTRATION,
             Rule::UnregisterMismatch => &BLENDER_UNREGISTER_MISMATCH,
+            Rule::RestrictedContext => &BLENDER_RESTRICTED_CONTEXT,
             Rule::PreferencesIdname => &BLENDER_PREFERENCES_IDNAME,
             Rule::RegisteredBase => &BLENDER_REGISTERED_BASE,
             Rule::MissingCallback => &BLENDER_MISSING_CALLBACK,
@@ -585,6 +596,7 @@ fn check_metadata(context: &InferContext, addon: &Addon) {
                 }
             }
         }
+        AddonKind::StartupPackage | AddonKind::StartupModule => {}
         AddonKind::Extension => {
             let Some(manifest_file) = addon.manifest_file(db) else {
                 return;
@@ -626,21 +638,34 @@ fn check_metadata(context: &InferContext, addon: &Addon) {
     }
 }
 
-/// `register` and `unregister` must exist in the root module and be callable with no arguments.
+/// `register` and `unregister` must exist in the root module and be callable with no arguments. A
+/// startup unit may leave `unregister` out: Blender calls it only when it exists. Without
+/// `register`, Blender warns that one is required and registers nothing.
 fn check_entry_points(
     context: &InferContext,
     env: &ProgramEnvironment,
     file: ProgramFile,
     module: &ParsedModuleRef,
+    startup: bool,
 ) {
     let db = context.db();
     for name in ["register", "unregister"] {
         let place = global_symbol(db, file, name).place;
         let Some(ty) = place.ignore_possibly_undefined() else {
-            if let Some(builder) = context.report_lint(&BLENDER_INVALID_REGISTER, module_start()) {
-                builder.into_diagnostic(format_args!(
-                    "The add-on's root module has no `{name}`; Blender calls `{name}()` to enable or disable it"
-                ));
+            if (!startup || name == "register")
+                && let Some(builder) =
+                    context.report_lint(&BLENDER_INVALID_REGISTER, module_start())
+            {
+                if startup {
+                    builder.into_diagnostic(
+                        "The startup module has no `register`; Blender warns that it requires one \
+                         and calls none",
+                    );
+                } else {
+                    builder.into_diagnostic(format_args!(
+                        "The add-on's root module has no `{name}`; Blender calls `{name}()` to enable or disable it"
+                    ));
+                }
             }
             continue;
         };

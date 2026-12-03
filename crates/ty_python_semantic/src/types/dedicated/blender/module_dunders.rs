@@ -22,10 +22,10 @@ pub(crate) fn package_type<'db>(db: &'db dyn Db, file: ProgramFile<'db>) -> Opti
         AddonKind::Extension => {
             Some(KnownClass::Str.to_instance(db, &ProgramEnvironment::from_file(file)))
         }
-        AddonKind::SingleFile => {
+        AddonKind::SingleFile | AddonKind::StartupModule => {
             (path == addon.root.as_path()).then(|| Type::string_literal(db, ""))
         }
-        AddonKind::LegacyPackage => {
+        AddonKind::LegacyPackage | AddonKind::StartupPackage => {
             let sub_packages = path.parent()?.strip_prefix(&addon.root).ok()?;
             let package = std::iter::once(addon.name.as_str())
                 .chain(

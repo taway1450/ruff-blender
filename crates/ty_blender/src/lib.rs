@@ -11,6 +11,7 @@
 
 mod assertions;
 mod bl_context;
+mod build_paths;
 mod callbacks;
 mod class_members;
 mod context;
@@ -29,6 +30,7 @@ mod type_tags;
 
 pub use assertions::{UnittestAssertion, unittest_assertion};
 pub use bl_context::bl_context_facts;
+pub use build_paths::{BuildPaths, PathPatterns};
 pub use callbacks::{
     CALLBACKS, Callback, CallbackKind, CallbackShape, MethodKind, PYTHON_BASE_NAMES, callback_of,
     callbacks_of, gated_by_poll, is_callback_name, is_callback_root, problem, python_base_names,
@@ -38,11 +40,11 @@ pub use context::{
     ContextGuarantee, TypeArgument, added_object_type, adds_object, assumes_editor,
     checked_by_call, context_guarantee, draws_in_window, is_added_object_member,
     is_assumed_context_member, is_editor_member, is_preset_path, is_tool_draw_settings,
-    menu_space_type, preset_member_struct, preset_set_pointer, runs_in_editor,
+    menu_space_type, preset_member_struct, preset_operator, preset_set_pointer, runs_in_editor,
 };
 pub use discovery::{Addon, AddonKind, addon_for_path};
 pub use external::{DEFAULT_ADDONS, STARTUP_PACKAGES, module_addon};
-pub use files::{addon_source_files, folder_source_files};
+pub use files::{addon_shipped_files, addon_source_files, folder_source_files};
 pub use metadata::{MANIFEST_FILE, Manifest, REQUIRED_MANIFEST_KEYS, manifest};
 pub use names::{
     OWN_PROPERTY_ATTRIBUTE, PARENT_PANEL_ATTRIBUTE, PROPERTY_SINKS, PropertyData, PropertySink,

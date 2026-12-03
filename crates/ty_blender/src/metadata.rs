@@ -4,6 +4,8 @@ use ruff_db::Db;
 use ruff_db::files::File;
 use ruff_db::source::source_text;
 
+use crate::build_paths::BuildPaths;
+
 /// The manifest file that makes a folder an extension.
 pub const MANIFEST_FILE: &str = "blender_manifest.toml";
 
@@ -33,6 +35,8 @@ pub struct Manifest {
     /// The add-ons whose registrations the add-on reads, from `uses` in its `[tool.blender]` table
     /// (Blender ignores keys it does not know). Entries that are not strings are dropped.
     pub uses: Vec<String>,
+    /// Which files a build ships, from the `[build]` table.
+    pub build: BuildPaths,
 }
 
 impl Manifest {
@@ -79,6 +83,7 @@ pub fn manifest(db: &dyn Db, file: File) -> Manifest {
             .and_then(|blender| blender.get("uses"))
             .map(string_array)
             .unwrap_or_default(),
+        build: BuildPaths::from_table(table.get("build").and_then(toml::Value::as_table)),
     }
 }
 

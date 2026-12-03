@@ -38,9 +38,9 @@ use ruff_python_ast::visitor::{Visitor, walk_body, walk_expr, walk_stmt};
 use ruff_python_ast::{self as ast, Expr, Stmt};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_blender::{
-    TypeArgument, added_object_type, adds_object, assumes_editor, callback_of,
+    OperatorIdname, TypeArgument, added_object_type, adds_object, assumes_editor, callback_of,
     is_added_object_member, is_editor_member, is_preset_path, is_tool_draw_settings,
-    preset_member_struct, preset_set_pointer,
+    preset_member_struct, preset_operator, preset_set_pointer,
 };
 use ty_python_core::scope::ScopeId;
 use ty_python_core::{ProgramFile, global_scope, semantic_index};
@@ -52,8 +52,9 @@ use crate::types::context::InferContext;
 use crate::types::infer::nearest_enclosing_class;
 use crate::types::{StaticClassLiteral, Type};
 
-use super::classes::{mro_classes, own_binding};
+use super::classes::{maybe_registered_classes, mro_classes, operator_idname, own_binding};
 use super::context_members::{enclosing_function, is_context_instance};
+use super::external::own_and_seen_addons;
 use super::index::addon_in_program;
 use super::lints::{
     BLENDER_ASSUMED_ADDED_OBJECT, BLENDER_ASSUMED_EDITOR_MEMBER, BLENDER_ASSUMED_INTERNAL_OPERATOR,
@@ -85,7 +86,15 @@ pub(super) fn on_load<'db>(
     let original = place.place.ignore_possibly_undefined()?;
     let narrowed = without_none(db, original);
     if narrowed == original {
-        return None;
+        // Stubs that type `active_operator` without `None` assume nothing, but an operator preset
+        // still reads it as its operator's class.
+        return (attribute.attr.id.as_str() == "active_operator"
+            && enclosing_function(db, file, attribute).is_none())
+        .then(|| preset_operator_class(db, file))
+        .flatten()
+        .map(|class| {
+            place.map_type(|_| Type::instance(db, env, class.default_specialization(db)))
+        });
     }
     let function = enclosing_function(db, file, attribute);
     let scope = function.unwrap_or_else(|| global_scope(db, file));
@@ -100,6 +109,11 @@ pub(super) fn on_load<'db>(
         && let Some(struct_name) =
             preset_member_struct(file.file(db).path(db).as_str(), attribute.attr.id.as_str())
         && let Some(class) = module_class(db, env, "bpy.types", struct_name)
+    {
+        Type::instance(db, env, class.default_specialization(db))
+    } else if rule.name == BLENDER_ASSUMED_PRESET_CONTEXT.name
+        && attribute.attr.id.as_str() == "active_operator"
+        && let Some(class) = preset_operator_class(db, file)
     {
         Type::instance(db, env, class.default_specialization(db))
     } else {
@@ -612,7 +626,7 @@ fn handler_space<'db>(db: &'db dyn Db, file: ProgramFile<'db>, function: &Name) 
             .collect::<Vec<_>>()
     };
     let spaces: Vec<Name> = match addon_in_program(db, file) {
-        Some(addon) => addon.files(db).flat_map(spaces).collect(),
+        Some(addon) => addon.files_seen_from(db, file).flat_map(spaces).collect(),
         None => spaces(file),
     };
     let first = spaces.first()?;
@@ -745,4 +759,21 @@ impl<'a> Visitor<'a> for FunctionUses<'_> {
             _ => walk_expr(self, expression),
         }
     }
+}
+
+/// The operator class whose presets `file` is one of (`presets/operator/export_scene.fbx/`): the
+/// class with that idname that the file's add-on, or an add-on it sees, registers. `None` for a
+/// built-in operator, which has no class in the stubs, and when several classes have the idname.
+fn preset_operator_class<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+) -> Option<StaticClassLiteral<'db>> {
+    let idname = OperatorIdname::from_either(preset_operator(file.file(db).path(db).as_str())?)?;
+    own_and_seen_addons(db, file).find_map(|key| {
+        let mut classes = maybe_registered_classes(db, key)
+            .into_iter()
+            .filter(|class| operator_idname(db, *class).as_ref() == Some(&idname));
+        let class = classes.next()?;
+        Some(classes.next().is_none().then_some(class))
+    })?
 }

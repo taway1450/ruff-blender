@@ -4717,6 +4717,7 @@ name = "ty_blender"
 version = "0.0.23"
 dependencies = [
  "get-size2",
+ "regex",
  "ruff_db",
  "ruff_memory_usage",
  "ruff_python_ast",

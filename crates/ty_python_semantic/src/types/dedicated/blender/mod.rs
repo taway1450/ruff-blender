@@ -52,7 +52,9 @@
 //!   taken as given and reported, and [`list_sources`], a list's `item` typed by the collection its
 //!   `template_list` calls show;
 //! - [`reload_guard`]: the names a reload guard (`if "bpy" in locals():`) reads and the submodules a
-//!   package imports by name.
+//!   package imports by name;
+//! - [`restricted`]: `bpy.context` and `bpy.data` while Blender imports an add-on and runs its
+//!   `register()`, stand-ins that raise on most reads;
 //! - [`navigation`]: go to definition and find references for Blender's name strings and the
 //!   operator names of `bpy.ops` chains, and [`ui_class_names`], for the idnames of menus, panels,
 //!   headers and UI lists, and [`property_names`], for property names.
@@ -92,6 +94,7 @@ mod properties;
 mod property_names;
 mod registration_checks;
 mod reload_guard;
+mod restricted;
 mod rna_class_reads;
 mod rules;
 mod subclass_members;

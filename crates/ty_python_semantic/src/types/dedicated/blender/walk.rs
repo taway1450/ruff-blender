@@ -52,6 +52,7 @@ use super::follow::{
     resolve_expression, resolve_module_name_at_end, resolve_name_in,
 };
 use super::index::{AddonInProgram, RegisteredProperty, accepts_registered_properties};
+use super::restricted::{RestrictedRead, RestrictedReads, restricted_name, restricted_object};
 use super::symbols::{bpy_types_bases, is_bpy_types_class};
 
 /// A place in a file, where a diagnostic can be reported.
@@ -204,6 +205,15 @@ pub(super) enum Event<'db> {
         site: Site,
         /// Whether it ran in a function Blender calls later (a timer, a handler), after
         /// `register()` returned.
+        deferred: bool,
+    },
+    /// A member read from `bpy.context` or `bpy.data` that their stand-ins refuse, or a stand-in
+    /// bound to a module-level name or a class attribute ([`super::restricted`]).
+    RestrictedRead {
+        site: Site,
+        read: RestrictedRead,
+        /// Whether it ran in a function Blender calls later (a timer, a handler), after
+        /// `register()` returned, when the real context is back.
         deferred: bool,
     },
 }
@@ -467,6 +477,8 @@ enum Val<'db> {
     PreferencesRead(Box<Val<'db>>, TextRange),
     /// A value evaluated after reads of an add-on's preferences nested in its expression.
     WithReads(Box<[Val<'db>]>, Box<Val<'db>>),
+    /// A read of `bpy.context` or `bpy.data` ([`Event::RestrictedRead`]), at the range.
+    RestrictedRead(Box<Val<'db>>, RestrictedRead, TextRange),
     /// A literal that is never a class (`None`, `True`, a number).
     Literal,
     /// Something outside first-party code, with its dotted path when it is known.
@@ -628,7 +640,12 @@ impl<'db> IrBuilder<'db, '_> {
         }
         match statement {
             Stmt::FunctionDef(function) => self.function(function),
-            Stmt::ClassDef(class) => self.class(class),
+            Stmt::ClassDef(class) => {
+                self.class(class);
+                if let Some(reads) = self.class_body_reads(class) {
+                    steps.push(Step::Eval(reads));
+                }
+            }
             Stmt::Expr(expression) => {
                 self.expression_statement(&expression.value, scope, module_level, steps);
             }
@@ -792,6 +809,20 @@ impl<'db> IrBuilder<'db, '_> {
                         continue;
                     }
                     let local = alias.asname.as_ref().unwrap_or(&alias.name);
+                    // `from bpy import context` while the module is imported binds the stand-in.
+                    if module_level
+                        && let Some(object) = restricted_name(self.db, scope, local.as_str())
+                    {
+                        let read = RestrictedRead {
+                            object,
+                            member: None,
+                        };
+                        steps.push(Step::Eval(Val::RestrictedRead(
+                            Box::new(Val::Literal),
+                            read,
+                            alias.range,
+                        )));
+                    }
                     let value = match resolve_name_in(self.db, scope, local.as_str()) {
                         Some(Resolved::Module(module)) => {
                             if is_first_party(self.db, module) {
@@ -980,7 +1011,11 @@ impl<'db> IrBuilder<'db, '_> {
             for target in targets {
                 collect_names(target, &mut self.assigned);
             }
-            steps.push(Step::Eval(evaluated.clone()));
+            steps.push(Step::Eval(self.module_binding(
+                value,
+                scope,
+                evaluated.clone(),
+            )));
         }
         for target in targets {
             match target {
@@ -1025,7 +1060,15 @@ impl<'db> IrBuilder<'db, '_> {
                     attribute.attr.id.clone(),
                     attribute.range,
                 );
-                if attribute.attr.id == "preferences"
+                if let Some(object) = restricted_object(self.db, scope, &attribute.value)
+                    && object.refuses(attribute.attr.id.as_str())
+                {
+                    let read = RestrictedRead {
+                        object,
+                        member: Some(attribute.attr.id.clone()),
+                    };
+                    Val::RestrictedRead(Box::new(value), read, attribute.range)
+                } else if attribute.attr.id == "preferences"
                     && matches!(
                         &*attribute.value,
                         Expr::Subscript(_) | Expr::Call(_) | Expr::Name(_)
@@ -1107,19 +1150,88 @@ impl<'db> IrBuilder<'db, '_> {
 
     /// `value`, the value of `expression` whose parts the walk does not model (a comparison, a
     /// subscript, an f-string, ...), evaluated after the reads of an add-on's preferences inside it
-    /// (`entry.preferences is None`), so that they are still seen in order.
+    /// (`entry.preferences is None`) and of `bpy.context` and `bpy.data` (`bpy.data.objects[0]`),
+    /// so that they are still seen in order.
     fn with_reads(&mut self, expression: &Expr, scope: ScopeId<'db>, value: Val<'db>) -> Val<'db> {
         let mut finder = PreferencesReads::default();
         walk_expr(&mut finder, expression);
-        if finder.reads.is_empty() {
+        let mut restricted = RestrictedReads::new(self.db, scope);
+        walk_expr(&mut restricted, expression);
+        if finder.reads.is_empty() && restricted.reads.is_empty() {
             return value;
         }
-        let reads = finder
-            .reads
+        let mut attributes: Vec<&ast::ExprAttribute> =
+            finder.reads.into_iter().chain(restricted.reads).collect();
+        attributes.sort_by_key(|attribute| attribute.range.start());
+        attributes.dedup_by_key(|attribute| attribute.range);
+        let reads = attributes
             .into_iter()
             .map(|attribute| self.expression(&Expr::Attribute(attribute.clone()), scope))
             .collect();
         Val::WithReads(reads, Box::new(value))
+    }
+
+    /// The reads of `bpy.context` and `bpy.data` in a class body, which runs when the class
+    /// statement does: member reads anywhere in it (not in its methods), and a stand-in bound to a
+    /// class attribute (`ctx = bpy.context`).
+    fn class_body_reads(&mut self, class: &ast::StmtClassDef) -> Option<Val<'db>> {
+        let scope = self
+            .index
+            .try_node_scope(NodeWithScopeRef::Class(class))?
+            .to_scope_id(self.db, self.file);
+        let mut reads = Vec::new();
+        for statement in &class.body {
+            let value = match statement {
+                Stmt::Assign(assign) => Some(&*assign.value),
+                Stmt::AnnAssign(assign) => assign.value.as_deref(),
+                Stmt::Expr(expression) => Some(&*expression.value),
+                Stmt::ClassDef(nested) => {
+                    reads.extend(self.class_body_reads(nested));
+                    None
+                }
+                _ => None,
+            };
+            let Some(value) = value else {
+                continue;
+            };
+            if !matches!(statement, Stmt::Expr(_))
+                && let Some(object) = restricted_object(self.db, scope, value)
+            {
+                let read = RestrictedRead {
+                    object,
+                    member: None,
+                };
+                reads.push(Val::RestrictedRead(
+                    Box::new(Val::Literal),
+                    read,
+                    value.range(),
+                ));
+            }
+            let mut finder = RestrictedReads::new(self.db, scope);
+            finder.visit_expr(value);
+            for attribute in finder.reads {
+                let value = self.expression(&Expr::Attribute(attribute.clone()), scope);
+                reads.push(value);
+            }
+        }
+        (!reads.is_empty())
+            .then(|| Val::WithReads(reads.into_boxed_slice(), Box::new(Val::Literal)))
+    }
+
+    /// The stand-in bound to a module-level name by `value`, assigned at module level
+    /// (`C = bpy.context`), wrapped around its evaluation.
+    fn module_binding(&self, value: &Expr, scope: ScopeId<'db>, evaluated: Val<'db>) -> Val<'db> {
+        match restricted_object(self.db, scope, value) {
+            Some(object) => Val::RestrictedRead(
+                Box::new(evaluated),
+                RestrictedRead {
+                    object,
+                    member: None,
+                },
+                value.range(),
+            ),
+            None => evaluated,
+        }
     }
 
     fn comprehension(
@@ -2023,6 +2135,14 @@ impl<'db> Walker<'db> {
             Val::PreferencesRead(inner, range) => {
                 self.record(Event::PreferencesRead {
                     site: frame.site(db, *range),
+                    deferred: !self.exact,
+                });
+                self.eval(inner, frame)
+            }
+            Val::RestrictedRead(inner, read, range) => {
+                self.record(Event::RestrictedRead {
+                    site: frame.site(db, *range),
+                    read: read.clone(),
                     deferred: !self.exact,
                 });
                 self.eval(inner, frame)

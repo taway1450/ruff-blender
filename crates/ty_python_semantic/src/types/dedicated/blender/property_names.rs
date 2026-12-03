@@ -120,7 +120,7 @@ pub(super) fn references(
     let files = match defining_addon(db, file, &property) {
         Some(defining) => reference_files(db, file, defining),
         None => match addon_in_program(db, file) {
-            Some(addon) => addon.files(db).collect(),
+            Some(addon) => addon.all_files(db).collect(),
             None => vec![file],
         },
     };
@@ -364,7 +364,7 @@ fn property_definition<'db>(
         }
         PropertyOrigin::Registered(owner) => {
             let files = match addon_in_program(db, file) {
-                Some(addon) => addon.files(db).collect(),
+                Some(addon) => addon.files_seen_from(db, file).collect(),
                 None => vec![file],
             };
             registration_in(db, files, owner, &property.name)
