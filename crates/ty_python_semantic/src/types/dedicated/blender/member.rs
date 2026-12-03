@@ -48,11 +48,13 @@ use super::index::{
     AddonInProgram, RegisteredProperty, addon_in_program, addon_index, file_facts,
     registered_properties,
 };
+use super::lints::BLENDER_CLASS_VALUE_WRITE;
 use super::mixin_self::mixin_users;
 use super::operators::{bpy_ops_module, undeclared_operator_addon};
 use super::properties::PropertyDeclaration;
 use super::symbols::{
     blender_function_name, blender_module_name, bpy_types_bases, is_bpy_types_class,
+    is_property_deferred,
 };
 use super::vector::module_class;
 use super::{
@@ -284,7 +286,7 @@ pub(crate) fn on_instance_only_attribute<'db>(
 
 /// The class behind a class-object receiver, also one reached through `Self` (`cls` in a
 /// classmethod, `type(self)`), whose upper bound is an instance of the enclosing class.
-fn class_object_class<'db>(
+pub(super) fn class_object_class<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     receiver: Type<'db>,
@@ -435,7 +437,7 @@ fn registered_on<'db>(
 
 /// The registration of `name` on the first class in the method resolution order of `class` that
 /// has one in `file`'s add-on.
-fn registration_on_class<'db>(
+pub(super) fn registration_on_class<'db>(
     db: &'db dyn Db,
     file: ProgramFile<'db>,
     class: StaticClassLiteral<'db>,
@@ -898,8 +900,8 @@ pub(crate) fn on_load<'db>(
     {
         return Place::bound(ty).into();
     }
-    // `bpy.types.Scene.frame_start`: an RNA property the stubs declare, read on the class, is an
-    // error. A property Blender's own scripts or a visible add-on register is the declaration
+    // `bpy.types.Scene.frame_start`, `bpy.types.Scene.frame_set`: an RNA property or instance
+    // method the stubs declare, read on the class, is an error. A property Blender's own scripts or a visible add-on register is the declaration
     // (`bpy.types.WindowManager.addon_filter`, which the stubs also declare).
     if attribute.ctx.is_load()
         && place.place.is_definitely_bound()
@@ -913,8 +915,8 @@ pub(crate) fn on_load<'db>(
             rna_class_reads::BuiltinClassRead::StartupRegistration => {
                 property_deferred(db, env).map_or(place, |ty| Place::bound(ty).into())
             }
-            rna_class_reads::BuiltinClassRead::RnaProperty(owner) => {
-                rna_class_reads::report(context, attribute, receiver, owner, name);
+            rna_class_reads::BuiltinClassRead::Rna { owner, kind } => {
+                rna_class_reads::report(context, attribute, receiver, owner, kind, name);
                 Place::bound(Type::unknown()).into()
             }
         };
@@ -1023,6 +1025,65 @@ fn class_read<'db>(
         }
     }
     Some(deferred)
+}
+
+/// Reports `blender-class-value-write` for `owner.name = value` where `owner` is a class object,
+/// `name` a Registered property (of the file's add-on, a Visible add-on or Blender's own scripts)
+/// or a built-in RNA property of it, and `value` is no declaration: Blender frees the Registered
+/// property and keeps the value as a class attribute, or keeps a class attribute no instance reads.
+fn check_class_value_write<'db>(
+    context: &InferContext<'db, '_>,
+    target: &ast::ExprAttribute,
+    object_ty: Type<'db>,
+    name: &str,
+    value_ty: Type<'db>,
+) {
+    let db = context.db();
+    let env = context.program_environment();
+    let file = context.program_file();
+    let Some(class) = class_object_class(db, env, object_ty) else {
+        return;
+    };
+    let is_declaration = |ty: Type<'db>| ty.is_dynamic() || is_property_deferred(db, env, ty);
+    let may_be_declaration = match value_ty {
+        Type::Union(union) => union.elements(db).iter().any(|ty| is_declaration(*ty)),
+        ty => is_declaration(ty),
+    };
+    if may_be_declaration || value_ty.is_never() {
+        return;
+    }
+    let registered = registration_on_class(db, file, class, name).is_some()
+        || external_registration(db, file, class, name).is_some();
+    // Whether the write frees a Registered property, rather than shadowing a built-in one.
+    let frees = registered
+        || match rna_class_reads::builtin_class_read(db, class, name) {
+            Some(rna_class_reads::BuiltinClassRead::StartupRegistration) => true,
+            Some(rna_class_reads::BuiltinClassRead::Rna {
+                kind: rna_class_reads::RnaMember::Property,
+                ..
+            }) => false,
+            _ => return,
+        };
+    let Some(builder) = context.report_lint(&BLENDER_CLASS_VALUE_WRITE, target) else {
+        return;
+    };
+    let mut diagnostic = if frees {
+        let mut diagnostic = builder.into_diagnostic(format_args!(
+            "Writing a value to `{name}` on the class frees the Registered property",
+        ));
+        diagnostic.info(
+            "Every instance then reads this one class-wide value, which is not saved with the file",
+        );
+        diagnostic
+    } else {
+        builder.into_diagnostic(format_args!(
+            "Writing a value to `{name}` on the class sets a class attribute that no instance reads",
+        ))
+    };
+    diagnostic.help(format_args!(
+        "Write the value on an instance of `{}`, or assign a declaration to register the property",
+        class.name(db),
+    ));
 }
 
 /// An instance of the stubs' `bpy.props._PropertyDeferred`, what `bpy.props.IntProperty()` and the
@@ -1459,15 +1520,22 @@ pub(in crate::types) fn on_store<'db>(
 ///
 /// Blender's read-only properties behave like a property with a getter and no setter: writing
 /// `group.items = []` or `scene.my_group = other` raises `AttributeError`.
+///
+/// With the type of the written value, a value written to a property on the class object is
+/// reported too ([`check_class_value_write`]), without changing the result.
 pub(crate) fn check_property_write<'db>(
     context: &InferContext<'db, '_>,
     env: &ProgramEnvironment<'db>,
     target: &ast::ExprAttribute,
     object_ty: Type<'db>,
     attribute: &str,
+    value_ty: Option<Type<'db>>,
     emit_diagnostics: bool,
 ) -> bool {
     let db = context.db();
+    if emit_diagnostics && let Some(value_ty) = value_ty {
+        check_class_value_write(context, target, object_ty, attribute, value_ty);
+    }
     if !is_read_only(db, env, context.program_file(), object_ty, attribute) {
         return true;
     }

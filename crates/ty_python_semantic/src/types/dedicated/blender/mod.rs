@@ -32,6 +32,8 @@
 //! - [`preferences`]: `addons[KEY].preferences` as an add-on's own preferences class, and
 //!   [`addon_key`], which add-on such a key or a preferences `bl_idname` names;
 //! - [`callbacks`]: the `self` that a property's callbacks are called with;
+//! - [`class_access`]: a property declaration on the class object taken for the property's value
+//!   (`if Scene.flag:`), or removed without `del`;
 //! - [`class_rules`]: the class-shape rules, what Blender does with a class's bases that its stubs
 //!   don't show;
 //! - [`classes`]: the classes of an add-on, their attributes as Blender reads them and which of them
@@ -61,6 +63,7 @@ mod assumptions;
 mod bl_rna;
 mod callbacks;
 mod categories;
+mod class_access;
 mod class_rules;
 mod classes;
 mod constructors;

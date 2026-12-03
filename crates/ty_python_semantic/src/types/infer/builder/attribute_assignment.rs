@@ -66,6 +66,7 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
                 target,
                 object_ty,
                 attribute,
+                self.try_expression_type(value),
                 emit_diagnostics,
             );
         if let Some(AttributeDeprecation::Deprecated(properties)) = deprecation {

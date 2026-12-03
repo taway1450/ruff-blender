@@ -29,6 +29,10 @@
 //!   inferred; the reads of a list item and where the `register()` walk gave up here.
 //! - The class-shape rules, `blender-mixin-order` and `blender-invalid-base`, are reported on every
 //!   first-party file, by [`super::class_rules`], from the visitor of the property rules.
+//! - The rules about a property declaration on the class object, `blender-declaration-as-value` and
+//!   `blender-remove-property`, are reported on every first-party file, by [`super::class_access`];
+//!   `blender-class-value-write` where the write is inferred, by
+//!   [`super::member::check_property_write`].
 
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -45,6 +49,7 @@ use crate::{Db, ProgramEnvironment, declare_lint};
 use super::addon::is_first_party;
 use super::addon_of_file;
 use super::assumptions::check_assumptions;
+use super::class_access::check_class_access;
 use super::external::resolves_addon;
 use super::index::addon_in_program;
 use super::operator_properties::check_keymaps;
@@ -395,6 +400,33 @@ declare_lint! {
     }
 }
 
+declare_lint! {
+    #[doc = include_str!("../../../../resources/lint_docs/blender-declaration-as-value.md")]
+    pub(crate) static BLENDER_DECLARATION_AS_VALUE = {
+        summary: "detects a Registered property read on the class, the declaration, used as the property's value",
+        status: LintStatus::stable("0.0.103"),
+        default_level: Level::Warn,
+    }
+}
+
+declare_lint! {
+    #[doc = include_str!("../../../../resources/lint_docs/blender-class-value-write.md")]
+    pub(crate) static BLENDER_CLASS_VALUE_WRITE = {
+        summary: "detects a value written to a Blender property on the class object instead of an instance",
+        status: LintStatus::stable("0.0.103"),
+        default_level: Level::Warn,
+    }
+}
+
+declare_lint! {
+    #[doc = include_str!("../../../../resources/lint_docs/blender-remove-property.md")]
+    pub(crate) static BLENDER_REMOVE_PROPERTY = {
+        summary: "detects `RemoveProperty` on a Registered property that an assignment registered, which leaves its declaration on the class",
+        status: LintStatus::stable("0.0.103"),
+        default_level: Level::Warn,
+    }
+}
+
 pub(crate) fn register_lints(registry: &mut LintRegistryBuilder) {
     registry.register_lint(&BLENDER_INVALID_REGISTER);
     registry.register_lint(&BLENDER_INVALID_ADDON_METADATA);
@@ -434,6 +466,9 @@ pub(crate) fn register_lints(registry: &mut LintRegistryBuilder) {
     registry.register_lint(&BLENDER_ASSUMED_PRESET_CONTEXT);
     registry.register_lint(&BLENDER_ASSUMED_ADDED_OBJECT);
     registry.register_lint(&BLENDER_ASSUMED_SUBCLASS_MEMBER);
+    registry.register_lint(&BLENDER_DECLARATION_AS_VALUE);
+    registry.register_lint(&BLENDER_CLASS_VALUE_WRITE);
+    registry.register_lint(&BLENDER_REMOVE_PROPERTY);
 }
 
 /// The Blender lints of `file`: the add-on lints when `file` is an add-on's root module (the
@@ -467,6 +502,7 @@ pub(crate) fn file_diagnostics<'db>(
     }
     if first_party {
         check_properties(&context, &module);
+        check_class_access(&context, &module);
         check_keymaps(&context, &module);
         check_overrides(&context, file);
     }
