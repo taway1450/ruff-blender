@@ -1101,6 +1101,15 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
             return ConditionCheckResult::SUPPRESS_ALL;
         }
 
+        if crate::types::blender::is_declaration_truth_test(
+            &self.context,
+            test.expression,
+            test.value_type,
+            |receiver| self.try_expression_type(receiver),
+        ) {
+            return ConditionCheckResult::SUPPRESS_ALL;
+        }
+
         let Some(condition) = self.classify_redundant_condition(test) else {
             return operand_result;
         };

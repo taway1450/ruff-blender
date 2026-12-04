@@ -1430,8 +1430,8 @@ Added in <a href="https://github.com/astral-sh/ty/releases/tag/0.0.103">0.0.103<
 
 
 Checks for a Registered property read on the class object (`bpy.types.Scene.flag`) in a truth test, a comparison
-or formatting (an f-string, `str()`, `repr()`, `print()`, `"%s" % ...` or `"{}".format(...)`), where the property's
-value was meant.
+or formatting (an f-string, `str()`, `repr()`, `print()`, `%` or `.format()` on a `str`, the arguments after the
+message of a `logging` call), where the property's value was meant.
 
 **Why is this bad?**
 
@@ -1441,6 +1441,8 @@ the class gives the declaration, a `bpy.props._PropertyDeferred`, and never a sc
 always true (`if bpy.types.Scene.flag:` runs whatever the value), a comparison is always false
 (`bpy.types.Scene.flag == False`), and formatting shows the declaration. The value is on each instance:
 `context.scene.flag`.
+
+While this rule is enabled, [`redundant-condition`](#redundant-condition) does not also report such a truth test.
 
 Reading the declaration on purpose stays accepted: its `keywords` and `function`, `isinstance`, `hasattr` and
 `del`.

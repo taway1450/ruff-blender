@@ -7,8 +7,9 @@
 //!
 //! - `blender-declaration-as-value`: the declaration read on the class in a truth test
 //!   (`if Scene.flag:`, always taken), a comparison (`Scene.flag == False`, always `False`) or
-//!   formatting (`f"{Scene.flag}"`, `str()`, `repr()`, `print()`, `"%s" % ...`,
-//!   `"{}".format(...)`), where an instance's value was meant;
+//!   formatting (`f"{Scene.flag}"`, `str()`, `repr()`, `print()`, `%` and `.format()` on a
+//!   `str`, the arguments of a `logging` call), where an instance's value was meant. Stock ty's
+//!   `redundant-condition` leaves such a truth test to this rule;
 //! - `blender-remove-property`: `RemoveProperty(Scene, attr="x")` for a property an assignment
 //!   registered, which frees the property but leaves the declaration on the class, so every scene
 //!   then reads the declaration. `del Scene.x` removes both. The name may also be a variable whose
@@ -24,6 +25,7 @@ use ruff_python_ast::{self as ast, Expr};
 use ty_module_resolver::{KnownModule, file_to_module};
 use ty_python_core::{SemanticIndex, semantic_index};
 
+use crate::ProgramEnvironment;
 use crate::types::context::InferContext;
 use crate::types::function::KnownFunction;
 use crate::types::infer::infer_complete_scope_types;
@@ -86,15 +88,7 @@ impl<'db> Checker<'_, 'db, '_> {
         let Some(ty) = self.expression_type(expression) else {
             return;
         };
-        // An earlier truth test narrows the read (`_PropertyDeferred & ~AlwaysFalsy`).
-        let is_declaration = match ty {
-            Type::Intersection(intersection) => intersection
-                .positive(db)
-                .iter()
-                .any(|element| is_property_deferred(db, env, *element)),
-            ty => is_property_deferred(db, env, ty),
-        };
-        if !is_declaration {
+        if !is_declaration(db, env, ty) {
             return;
         }
         let Some(class) = self.class_object(&attribute.value) else {
@@ -196,14 +190,25 @@ impl<'db> Checker<'_, 'db, '_> {
         }
     }
 
+    /// Whether ty infers `expression` as a `str` (a literal, a `str` variable), and not as an
+    /// unknown type.
+    fn is_str(&self, expression: &Expr) -> bool {
+        let db = self.context.db();
+        let env = self.context.program_environment();
+        self.expression_type(expression).is_some_and(|ty| {
+            !ty.is_never() && ty.is_subtype_of(db, env, KnownClass::Str.to_instance(db, env))
+        })
+    }
+
     /// The arguments of `call` that it formats as text: `str(x)`, `repr(x)`, `ascii(x)`,
-    /// `format(x)`, every positional argument of `print(...)` and of `"...".format(...)`, and its
-    /// keyword arguments for the latter.
+    /// `format(x)`, every positional argument of `print(...)` and of `template.format(...)` on a
+    /// `str` (and its keyword arguments), and the arguments after the message of a `logging` call
+    /// (`logging.info("%s", x)`, `logger.warning(...)`, `logger.log(level, "%s", x)`).
     fn check_formatting_call(&self, call: &ast::ExprCall) {
         let db = self.context.db();
         if let Expr::Attribute(attribute) = &*call.func
             && attribute.attr.id == "format"
-            && matches!(&*attribute.value, Expr::StringLiteral(_))
+            && self.is_str(&attribute.value)
         {
             for argument in &call.arguments.args {
                 self.check_use(argument, Use::Formatting);
@@ -216,25 +221,21 @@ impl<'db> Checker<'_, 'db, '_> {
         let Some(callee) = self.expression_type(&call.func) else {
             return;
         };
-        match builtin_formatter(db, callee) {
-            Some(Formatter::AllPositional) => {
-                for argument in &call.arguments.args {
-                    self.check_use(argument, Use::Formatting);
-                }
+        let formatted = match formatter(db, callee) {
+            Some(Formatter::First) => &call.arguments.args[..call.arguments.args.len().min(1)],
+            Some(Formatter::After(skipped)) => {
+                &call.arguments.args[skipped.min(call.arguments.args.len())..]
             }
-            Some(Formatter::First) => {
-                if let Some(argument) = call.arguments.args.first() {
-                    self.check_use(argument, Use::Formatting);
-                }
-            }
-            None => {}
+            None => return,
+        };
+        for argument in formatted {
+            self.check_use(argument, Use::Formatting);
         }
     }
 
-    /// `"..." % x`, `"..." % (x, y)`, `"..." % {"k": x}`.
+    /// `"..." % x`, `"..." % (x, y)`, `"..." % {"k": x}`, also on a `str` variable.
     fn check_percent_format(&self, operation: &ast::ExprBinOp) {
-        if operation.op != ast::Operator::Mod || !matches!(&*operation.left, Expr::StringLiteral(_))
-        {
+        if operation.op != ast::Operator::Mod || !self.is_str(&operation.left) {
             return;
         }
         match &*operation.right {
@@ -313,36 +314,86 @@ impl<'ast> Visitor<'ast> for Checker<'_, '_, '_> {
     }
 }
 
-/// Which arguments a builtin that formats its arguments as text formats.
+/// Which positional arguments a function that formats its arguments as text formats.
+#[derive(Copy, Clone)]
 enum Formatter {
     /// `str(x)`, `repr(x)`, `ascii(x)`, `format(x, spec)`.
     First,
-    /// `print(x, y)`.
-    AllPositional,
+    /// The arguments after the first `n`: `print(x, y)` (0), `logging.info(msg, x)` (1),
+    /// `logging.log(level, msg, x)` (2).
+    After(usize),
 }
 
-/// What `callee` formats, when it is `str` or a builtin that formats its arguments as text.
-fn builtin_formatter(db: &dyn crate::Db, callee: Type<'_>) -> Option<Formatter> {
-    match callee {
-        Type::ClassLiteral(class) if class.is_known(db, KnownClass::Str) => Some(Formatter::First),
-        Type::FunctionLiteral(function) if function.is_known(db, KnownFunction::Repr) => {
-            Some(Formatter::First)
-        }
-        Type::FunctionLiteral(function) if is_builtin(db, function) => {
-            match function.name(db).as_str() {
-                "ascii" | "format" => Some(Formatter::First),
-                "print" => Some(Formatter::AllPositional),
-                _ => None,
-            }
-        }
-        _ => None,
+/// Whether `ty` is a declaration, a `_PropertyDeferred`. An earlier truth test narrows a read to
+/// `_PropertyDeferred & ~AlwaysFalsy`.
+fn is_declaration<'db>(
+    db: &'db dyn crate::Db,
+    env: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> bool {
+    match ty {
+        Type::Intersection(intersection) => intersection
+            .positive(db)
+            .iter()
+            .any(|element| is_property_deferred(db, env, *element)),
+        ty => is_property_deferred(db, env, ty),
     }
 }
 
-/// Whether `function` is defined in the `builtins` module.
-fn is_builtin(db: &dyn crate::Db, function: crate::types::FunctionType<'_>) -> bool {
-    file_to_module(db, function.program_file(db).resolver_file(db))
-        .is_some_and(|module| module.is_known(db, KnownModule::Builtins))
+/// Whether `blender-declaration-as-value` reports the truth test of `expression`: a declaration
+/// (`ty`) read on a class object (`receiver_type` gives the receiver's type), as in
+/// `if Scene.flag:`. Stock ty's `redundant-condition` then leaves that test to the Blender rule,
+/// which says why it is always true (`_PropertyDeferred` is final and defines no `__bool__`).
+pub(crate) fn is_declaration_truth_test<'db>(
+    context: &InferContext<'db, '_>,
+    expression: &Expr,
+    ty: Type<'db>,
+    receiver_type: impl FnOnce(&Expr) -> Option<Type<'db>>,
+) -> bool {
+    let db = context.db();
+    let env = context.program_environment();
+    let Expr::Attribute(attribute) = expression else {
+        return false;
+    };
+    context.is_lint_enabled(&BLENDER_DECLARATION_AS_VALUE)
+        && is_declaration(db, env, ty)
+        && receiver_type(&attribute.value)
+            .is_some_and(|receiver| class_object_class(db, env, receiver).is_some())
+}
+
+/// What `callee` formats, when it is `str`, a builtin that formats its arguments as text, or a
+/// `logging` function or `Logger` method that formats its arguments into the message.
+fn formatter(db: &dyn crate::Db, callee: Type<'_>) -> Option<Formatter> {
+    let function = match callee {
+        Type::ClassLiteral(class) if class.is_known(db, KnownClass::Str) => {
+            return Some(Formatter::First);
+        }
+        Type::FunctionLiteral(function) => function,
+        Type::BoundMethod(method) => method.function(db)?,
+        _ => return None,
+    };
+    if function.is_known(db, KnownFunction::Repr) {
+        return Some(Formatter::First);
+    }
+    let module = file_to_module(db, function.program_file(db).resolver_file(db))?;
+    let name = function.name(db).as_str();
+    if module.is_known(db, KnownModule::Builtins) && matches!(callee, Type::FunctionLiteral(_)) {
+        return match name {
+            "ascii" | "format" => Some(Formatter::First),
+            "print" => Some(Formatter::After(0)),
+            _ => None,
+        };
+    }
+    if module.name(db).as_str() == "logging" {
+        return match name {
+            "debug" | "info" | "warning" | "error" | "critical" | "exception" => {
+                Some(Formatter::After(1))
+            }
+            "log" => Some(Formatter::After(2)),
+            _ => None,
+        };
+    }
+    None
 }
 
 /// The strings of a string literal type, or of a union of them (`Literal["x", "y"]`); empty for

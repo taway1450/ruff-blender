@@ -112,6 +112,7 @@ pub(crate) use addon::addon_of_file;
 pub(crate) use bl_rna::rna_property_type;
 pub(crate) use callbacks::{assigned_property_owner, declaration_callee};
 pub use categories::BlenderRuleCategory;
+pub(crate) use class_access::is_declaration_truth_test;
 pub(crate) use class_rules::has_invalid_bases;
 pub(crate) use evaluate::{
     annotation_value_type, is_opaque_call, is_property_container, reference_value_type,
