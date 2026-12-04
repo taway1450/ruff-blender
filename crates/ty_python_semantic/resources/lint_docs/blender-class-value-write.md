@@ -15,6 +15,9 @@ Blender accepts the write silently, and neither form sets a value:
 
 Assigning a declaration (`bpy.types.Scene.flag = BoolProperty()`) registers the property and is not reported.
 
+A value written over an Annotated property (`MyGroup.count = 5`, with `count: IntProperty()` in the class body) is
+reported by `invalid-attribute-access` instead, with a note that Blender frees that property too.
+
 ## Examples
 
 `my_addon/__init__.py`:

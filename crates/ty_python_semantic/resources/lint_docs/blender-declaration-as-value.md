@@ -1,7 +1,8 @@
 ## What it does
 
 Checks for a Registered property read on the class object (`bpy.types.Scene.flag`) in a truth test, a comparison
-or formatting, where the property's value was meant.
+or formatting (an f-string, `str()`, `repr()`, `print()`, `"%s" % ...` or `"{}".format(...)`), where the property's
+value was meant.
 
 ## Why is this bad?
 

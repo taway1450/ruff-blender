@@ -260,18 +260,9 @@ pub(crate) fn on_instance_only_attribute<'db>(
     let Some(class) = class_object_class(db, context.program_environment(), receiver) else {
         return;
     };
-    let Some(declaring) = class.iter_mro(db, None).find_map(|base| match base {
-        ClassBase::Class(base) => base
-            .class_literal(db)
-            .as_static()
-            .filter(|base| body_binds(db, *base, name)),
-        _ => None,
-    }) else {
+    let Some(declaring) = annotated_property_owner(db, class, name) else {
         return;
     };
-    if annotated_property(db, declaring, name).is_none() || is_ignored_host(db, declaring) {
-        return;
-    }
     diagnostic.help(format_args!(
         "Blender makes the annotated property `{name}` an attribute of each instance; the class \
          keeps only its declaration, `{}.__annotations__[\"{name}\"]`",
@@ -482,6 +473,47 @@ pub(super) fn body_binds<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>, n
         let symbol = table.symbol(symbol);
         symbol.is_declared() || symbol.is_bound()
     })
+}
+
+/// Adds Blender's side to ty's `invalid-attribute-access` for `MyGroup.count = 5`, a value written
+/// to the class over an Annotated property: once the class is registered, Blender frees the
+/// property (`pyrna_struct_meta_idprop_setattro`), and every instance reads the class value.
+pub(crate) fn on_instance_only_write<'db>(
+    context: &InferContext<'db, '_>,
+    receiver: Type<'db>,
+    name: &str,
+    diagnostic: &mut ruff_db::diagnostic::Diagnostic,
+) {
+    let db = context.db();
+    let Some(class) = class_object_class(db, context.program_environment(), receiver) else {
+        return;
+    };
+    if annotated_property_owner(db, class, name).is_none() {
+        return;
+    }
+    diagnostic.info(format_args!(
+        "Once `{}` is registered, Blender frees the annotated property `{name}` a value is written over, and every instance then reads this one class-wide value, which is not saved with the file",
+        class.name(db),
+    ));
+    diagnostic.help("Write the value on an instance");
+}
+
+/// The class in the MRO of `class` whose body declares `name` as an Annotated property that
+/// Blender registers (on a property host that does not ignore annotations).
+fn annotated_property_owner<'db>(
+    db: &'db dyn Db,
+    class: StaticClassLiteral<'db>,
+    name: &str,
+) -> Option<StaticClassLiteral<'db>> {
+    let declaring = class.iter_mro(db, None).find_map(|base| match base {
+        ClassBase::Class(base) => base
+            .class_literal(db)
+            .as_static()
+            .filter(|base| body_binds(db, *base, name)),
+        _ => None,
+    })?;
+    (annotated_property(db, declaring, name).is_some() && !is_ignored_host(db, declaring))
+        .then_some(declaring)
 }
 
 /// The property that the class body of `class` declares as `name: SomeProperty(...)`.
@@ -1057,7 +1089,9 @@ fn check_class_value_write<'db>(
     }
     let registered = registration_on_class(db, file, class, name).is_some()
         || external_registration(db, file, class, name).is_some();
-    // Whether the write frees a Registered property, rather than shadowing a built-in one.
+    // Whether the write frees a Registered property, rather than shadowing a built-in one. (Over an
+    // Annotated property, ty reports `invalid-attribute-access` and `on_instance_only_write` adds
+    // that Blender frees it too.)
     let frees = registered
         || match rna_class_reads::builtin_class_read(db, class, name) {
             Some(rna_class_reads::BuiltinClassRead::StartupRegistration) => true,

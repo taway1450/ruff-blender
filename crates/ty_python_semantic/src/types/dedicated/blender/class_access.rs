@@ -7,10 +7,12 @@
 //!
 //! - `blender-declaration-as-value`: the declaration read on the class in a truth test
 //!   (`if Scene.flag:`, always taken), a comparison (`Scene.flag == False`, always `False`) or
-//!   formatting (`f"{Scene.flag}"`), where an instance's value was meant;
+//!   formatting (`f"{Scene.flag}"`, `str()`, `repr()`, `print()`, `"%s" % ...`,
+//!   `"{}".format(...)`), where an instance's value was meant;
 //! - `blender-remove-property`: `RemoveProperty(Scene, attr="x")` for a property an assignment
 //!   registered, which frees the property but leaves the declaration on the class, so every scene
-//!   then reads the declaration. `del Scene.x` removes both.
+//!   then reads the declaration. `del Scene.x` removes both. The name may also be a variable whose
+//!   type is a string literal or a union of them (a constant, a loop over literal names).
 //!
 //! A value written to the class (`Scene.flag = True`) is reported where ty infers the write
 //! ([`super::member::check_property_write`]), and stock ty already rejects the annotated statement
@@ -19,9 +21,11 @@
 use ruff_db::parsed::ParsedModuleRef;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 use ruff_python_ast::{self as ast, Expr};
+use ty_module_resolver::{KnownModule, file_to_module};
 use ty_python_core::{SemanticIndex, semantic_index};
 
 use crate::types::context::InferContext;
+use crate::types::function::KnownFunction;
 use crate::types::infer::infer_complete_scope_types;
 use crate::types::{KnownClass, StaticClassLiteral, Type};
 
@@ -46,7 +50,7 @@ enum Use {
     Truth,
     /// `x == y`, `x < y`, `x in y`: a declaration equals nothing but itself.
     Comparison,
-    /// `f"{x}"`, `str(x)`: shows the declaration's repr.
+    /// `f"{x}"`, `str(x)`, `print(x)`, `"%s" % x`: shows the declaration's repr.
     Formatting,
 }
 
@@ -140,7 +144,7 @@ impl<'db> Checker<'_, 'db, '_> {
         let Some(owner) = call.arguments.args.first() else {
             return;
         };
-        let Some(Expr::StringLiteral(attr)) = call
+        let Some(attr) = call
             .arguments
             .find_keyword("attr")
             .map(|keyword| &keyword.value)
@@ -150,18 +154,102 @@ impl<'db> Checker<'_, 'db, '_> {
         let Some(class) = self.class_object(owner) else {
             return;
         };
-        let name = attr.value.to_str();
-        if registration_on_class(db, self.context.program_file(), class, name).is_none() {
+        // `attr="x"`, or a name whose type is `Literal["x"]` or `Literal["x", "y"]`.
+        let Some(attr_ty) = self.expression_type(attr) else {
             return;
-        }
+        };
+        let file = self.context.program_file();
+        let names: Vec<&str> = string_literals(db, attr_ty)
+            .into_iter()
+            .filter(|name| registration_on_class(db, file, class, name).is_some())
+            .collect();
+        let Some(name) = names.first() else {
+            return;
+        };
         let Some(builder) = self.context.report_lint(&BLENDER_REMOVE_PROPERTY, call) else {
             return;
         };
-        let mut diagnostic = builder.into_diagnostic(format_args!(
-            "`RemoveProperty` frees the property `{name}` but leaves its declaration as a class \
-             attribute, which every instance then reads",
-        ));
-        diagnostic.help(format_args!("`del {}.{name}` removes both", dotted(owner)));
+        let mut diagnostic = if names.len() == 1 {
+            builder.into_diagnostic(format_args!(
+                "`RemoveProperty` frees the property `{name}` but leaves its declaration as a \
+                 class attribute, which every instance then reads",
+            ))
+        } else {
+            builder.into_diagnostic(format_args!(
+                "`RemoveProperty` frees the properties {} but leaves their declarations as class \
+                 attributes, which every instance then reads",
+                names
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ))
+        };
+        if matches!(attr, Expr::StringLiteral(_)) {
+            diagnostic.help(format_args!("`del {}.{name}` removes both", dotted(owner)));
+        } else {
+            diagnostic.help(format_args!(
+                "`delattr({}, {})` removes both",
+                dotted(owner),
+                dotted(attr)
+            ));
+        }
+    }
+
+    /// The arguments of `call` that it formats as text: `str(x)`, `repr(x)`, `ascii(x)`,
+    /// `format(x)`, every positional argument of `print(...)` and of `"...".format(...)`, and its
+    /// keyword arguments for the latter.
+    fn check_formatting_call(&self, call: &ast::ExprCall) {
+        let db = self.context.db();
+        if let Expr::Attribute(attribute) = &*call.func
+            && attribute.attr.id == "format"
+            && matches!(&*attribute.value, Expr::StringLiteral(_))
+        {
+            for argument in &call.arguments.args {
+                self.check_use(argument, Use::Formatting);
+            }
+            for keyword in &call.arguments.keywords {
+                self.check_use(&keyword.value, Use::Formatting);
+            }
+            return;
+        }
+        let Some(callee) = self.expression_type(&call.func) else {
+            return;
+        };
+        match builtin_formatter(db, callee) {
+            Some(Formatter::AllPositional) => {
+                for argument in &call.arguments.args {
+                    self.check_use(argument, Use::Formatting);
+                }
+            }
+            Some(Formatter::First) => {
+                if let Some(argument) = call.arguments.args.first() {
+                    self.check_use(argument, Use::Formatting);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// `"..." % x`, `"..." % (x, y)`, `"..." % {"k": x}`.
+    fn check_percent_format(&self, operation: &ast::ExprBinOp) {
+        if operation.op != ast::Operator::Mod || !matches!(&*operation.left, Expr::StringLiteral(_))
+        {
+            return;
+        }
+        match &*operation.right {
+            Expr::Tuple(tuple) => {
+                for element in &tuple.elts {
+                    self.check_use(element, Use::Formatting);
+                }
+            }
+            Expr::Dict(dict) => {
+                for item in &dict.items {
+                    self.check_use(&item.value, Use::Formatting);
+                }
+            }
+            value => self.check_use(value, Use::Formatting),
+        }
     }
 }
 
@@ -207,16 +295,10 @@ impl<'ast> Visitor<'ast> for Checker<'_, '_, '_> {
                 }
             }
             Expr::Call(call) => {
-                if let Some(argument) = call.arguments.args.first()
-                    && call.arguments.len() == 1
-                    && self
-                        .expression_type(&call.func)
-                        .is_some_and(|callee| is_str_class(self.context, callee))
-                {
-                    self.check_use(argument, Use::Formatting);
-                }
+                self.check_formatting_call(call);
                 self.check_remove_property(call);
             }
+            Expr::BinOp(operation) => self.check_percent_format(operation),
             Expr::ListComp(ast::ExprListComp { generators, .. })
             | Expr::SetComp(ast::ExprSetComp { generators, .. })
             | Expr::Generator(ast::ExprGenerator { generators, .. }) => {
@@ -231,9 +313,55 @@ impl<'ast> Visitor<'ast> for Checker<'_, '_, '_> {
     }
 }
 
-/// Whether `callee` is the class `str`.
-fn is_str_class(context: &InferContext<'_, '_>, callee: Type<'_>) -> bool {
-    matches!(callee, Type::ClassLiteral(class) if class.is_known(context.db(), KnownClass::Str))
+/// Which arguments a builtin that formats its arguments as text formats.
+enum Formatter {
+    /// `str(x)`, `repr(x)`, `ascii(x)`, `format(x, spec)`.
+    First,
+    /// `print(x, y)`.
+    AllPositional,
+}
+
+/// What `callee` formats, when it is `str` or a builtin that formats its arguments as text.
+fn builtin_formatter(db: &dyn crate::Db, callee: Type<'_>) -> Option<Formatter> {
+    match callee {
+        Type::ClassLiteral(class) if class.is_known(db, KnownClass::Str) => Some(Formatter::First),
+        Type::FunctionLiteral(function) if function.is_known(db, KnownFunction::Repr) => {
+            Some(Formatter::First)
+        }
+        Type::FunctionLiteral(function) if is_builtin(db, function) => {
+            match function.name(db).as_str() {
+                "ascii" | "format" => Some(Formatter::First),
+                "print" => Some(Formatter::AllPositional),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether `function` is defined in the `builtins` module.
+fn is_builtin(db: &dyn crate::Db, function: crate::types::FunctionType<'_>) -> bool {
+    file_to_module(db, function.program_file(db).resolver_file(db))
+        .is_some_and(|module| module.is_known(db, KnownModule::Builtins))
+}
+
+/// The strings of a string literal type, or of a union of them (`Literal["x", "y"]`); empty for
+/// any other type.
+fn string_literals<'db>(db: &'db dyn crate::Db, ty: Type<'db>) -> Vec<&'db str> {
+    let literal = |ty: Type<'db>| {
+        ty.as_literal_value()
+            .and_then(|literal| literal.as_string())
+            .map(|string| string.value(db))
+    };
+    match ty {
+        Type::Union(union) => union
+            .elements(db)
+            .iter()
+            .map(|element| literal(*element))
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default(),
+        ty => literal(ty).into_iter().collect(),
+    }
 }
 
 /// The dotted source of `expression`, as far as it is names and attributes

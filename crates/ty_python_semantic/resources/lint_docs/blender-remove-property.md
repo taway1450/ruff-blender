@@ -1,14 +1,15 @@
 ## What it does
 
 Checks for `bpy.props.RemoveProperty(cls, attr="name")` on a property that the add-on registered by assignment
-(`bpy.types.Scene.flag = BoolProperty()`).
+(`bpy.types.Scene.flag = BoolProperty()`). `attr` can also be a variable whose type is a string literal or a union
+of them, such as the loop variable over a tuple of names.
 
 ## Why is this bad?
 
 The assignment registered the property and also kept the declaration as a class attribute. `RemoveProperty` frees
 the property but leaves the class attribute, so every instance then reads the declaration
 (`scene.flag` is a `bpy.props._PropertyDeferred`) instead of raising `AttributeError`. `del bpy.types.Scene.flag`
-frees the property and removes the class attribute; without it, `blender-unregister-mismatch` also reports the
+(or `delattr(bpy.types.Scene, name)`) frees the property and removes the class attribute; without it, `blender-unregister-mismatch` also reports the
 assignment that `unregister()` never deletes.
 
 ## Examples

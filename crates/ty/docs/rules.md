@@ -1355,6 +1355,9 @@ Blender accepts the write silently, and neither form sets a value:
 
 Assigning a declaration (`bpy.types.Scene.flag = BoolProperty()`) registers the property and is not reported.
 
+A value written over an Annotated property (`MyGroup.count = 5`, with `count: IntProperty()` in the class body) is
+reported by [`invalid-attribute-access`](#invalid-attribute-access) instead, with a note that Blender frees that property too.
+
 **Examples**
 
 
@@ -1427,7 +1430,8 @@ Added in <a href="https://github.com/astral-sh/ty/releases/tag/0.0.103">0.0.103<
 
 
 Checks for a Registered property read on the class object (`bpy.types.Scene.flag`) in a truth test, a comparison
-or formatting, where the property's value was meant.
+or formatting (an f-string, `str()`, `repr()`, `print()`, `"%s" % ...` or `"{}".format(...)`), where the property's
+value was meant.
 
 **Why is this bad?**
 
@@ -3230,7 +3234,8 @@ Added in <a href="https://github.com/astral-sh/ty/releases/tag/0.0.103">0.0.103<
 
 
 Checks for `bpy.props.RemoveProperty(cls, attr="name")` on a property that the add-on registered by assignment
-(`bpy.types.Scene.flag = BoolProperty()`).
+(`bpy.types.Scene.flag = BoolProperty()`). `attr` can also be a variable whose type is a string literal or a union
+of them, such as the loop variable over a tuple of names.
 
 **Why is this bad?**
 
@@ -3238,7 +3243,7 @@ Checks for `bpy.props.RemoveProperty(cls, attr="name")` on a property that the a
 The assignment registered the property and also kept the declaration as a class attribute. `RemoveProperty` frees
 the property but leaves the class attribute, so every instance then reads the declaration
 (`scene.flag` is a `bpy.props._PropertyDeferred`) instead of raising `AttributeError`. `del bpy.types.Scene.flag`
-frees the property and removes the class attribute; without it, [`blender-unregister-mismatch`](#blender-unregister-mismatch) also reports the
+(or `delattr(bpy.types.Scene, name)`) frees the property and removes the class attribute; without it, [`blender-unregister-mismatch`](#blender-unregister-mismatch) also reports the
 assignment that `unregister()` never deletes.
 
 **Examples**

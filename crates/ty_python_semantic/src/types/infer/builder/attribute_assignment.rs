@@ -1233,11 +1233,17 @@ impl<'db> AssignmentAttributeWriteEvaluator<'_, 'db, '_, '_> {
                     .context
                     .report_lint(&INVALID_ATTRIBUTE_ACCESS, self.target)
                 {
-                    builder.into_diagnostic(format_args!(
+                    let mut diagnostic = builder.into_diagnostic(format_args!(
                         "Cannot assign to instance attribute `{}` from the class object `{}`",
                         self.attribute,
                         self.object_ty.display(db, env)
                     ));
+                    crate::types::blender::on_instance_only_write(
+                        &self.builder.context,
+                        self.object_ty,
+                        self.attribute,
+                        &mut diagnostic,
+                    );
                 }
             }
         }
